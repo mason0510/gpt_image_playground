@@ -506,6 +506,35 @@ describe('callImageApi', () => {
     expect(result.images[0]).toMatch(/^data:image\/png;base64,/)
   })
 
+  it('keeps generated image URLs as successful outputs when browser-side image download fails', async () => {
+    const imageUrl = 'https://sm5.shumai.online/images/test.png'
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        data: [{ url: imageUrl }],
+      }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+
+    const result = await callImageApi({
+      settings: {
+        ...DEFAULT_SETTINGS,
+        apiKey: 'test-key',
+        apiMode: 'images',
+        baseUrl: 'https://sub-lb.tap365.org/v1',
+      },
+      prompt: 'prompt',
+      params: { ...DEFAULT_PARAMS },
+      inputImageDataUrls: [],
+    })
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('https://sub-lb.tap365.org/v1/images/generations')
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(imageUrl)
+    expect(result.images).toEqual([imageUrl])
+    expect(result.rawImageUrls).toEqual([imageUrl])
+  })
+
   it('keeps Responses API stream output item images when completed response omits result', async () => {
     const streamBody = [
       'data: {"type":"response.output_item.done","item":{"id":"img-call-1","type":"image_generation_call","status":"generating","action":"generate","result":"ZmluYWw=","size":"1024x1024"},"output_index":0}',

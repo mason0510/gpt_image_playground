@@ -422,7 +422,13 @@ async function resolveParsedImageResults(
     for (const item of results) {
       if (item.url) {
         rawImageUrls.push(item.url)
-        images.push(await fetchImageUrlAsDataUrl(item.url, mime, signal, resolveImageUrl?.(item.url)))
+        try {
+          images.push(await fetchImageUrlAsDataUrl(item.url, mime, signal, resolveImageUrl?.(item.url)))
+        } catch (err) {
+          // 图片 URL 已经生成时，不能因为浏览器端二次下载/转存失败把整次生成误标为失败。
+          // 先保留原始 URL 作为可展示/可复制的输出，后续由前端重试下载或后端同源代理兜底。
+          images.push(item.url)
+        }
       } else if (item.image) {
         images.push(item.image)
       } else {
@@ -483,7 +489,13 @@ async function parseImagesApiResponse(
       }
 
       if (isHttpUrl(item.url) || isDataUrl(item.url)) {
-        images.push(await fetchImageUrlAsDataUrl(item.url, mime, signal, isHttpUrl(item.url) ? resolveImageUrl?.(item.url) : undefined))
+        try {
+          images.push(await fetchImageUrlAsDataUrl(item.url, mime, signal, isHttpUrl(item.url) ? resolveImageUrl?.(item.url) : undefined))
+        } catch (err) {
+          if (!isHttpUrl(item.url)) throw err
+          // 上游已返回可打开的图片 URL 时，前端下载/转 Base64 失败不应覆盖生成成功事实。
+          images.push(item.url)
+        }
         revisedPrompts.push(typeof item.revised_prompt === 'string' ? item.revised_prompt : undefined)
       }
     }
@@ -977,7 +989,12 @@ async function extractCustomImages(
       }
     }
     for (const url of imageUrls) {
-      images.push(await fetchImageUrlAsDataUrl(url, mime, signal, isHttpUrl(url) ? resolveImageUrl?.(url) : undefined))
+      try {
+        images.push(await fetchImageUrlAsDataUrl(url, mime, signal, isHttpUrl(url) ? resolveImageUrl?.(url) : undefined))
+      } catch (err) {
+        if (!isHttpUrl(url)) throw err
+        images.push(url)
+      }
     }
   } catch (err) {
     if (err instanceof Error) {

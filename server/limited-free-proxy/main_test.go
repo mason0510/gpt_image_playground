@@ -95,6 +95,86 @@ func TestLimitedFreeImageRequestRetriesUpToFiveTimesOnEmpty200Body(t *testing.T)
 	}
 }
 
+func TestLimitedFreeFallbackKeyUsedWhenPrimaryAuthFails(t *testing.T) {
+	useFastImageRetryBackoff(t)
+	var authHeaders []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authHeaders = append(authHeaders, r.Header.Get("Authorization"))
+		if r.Header.Get("Authorization") == "Bearer primary-key" {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{
+				"error": map[string]any{"message": "primary disabled", "code": "API_KEY_DISABLED"},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": []map[string]any{{"b64_json": "ok"}},
+		})
+	}))
+	defer upstream.Close()
+	upstreamURL, _ := url.Parse(upstream.URL)
+
+	handler := newProxyHandler(config{
+		UpstreamBase:          upstreamURL,
+		LimitedFreeKeys:       []string{"primary-key", "fallback-key"},
+		LimitedFreeDailyMax:   10,
+		LimitedFreeDaily4KMax: 5,
+		RateLimitSalt:         "test-salt",
+		RateLimitStorePath:    filepath.Join(t.TempDir(), "usage.json"),
+	})
+
+	resp := httptest.NewRecorder()
+	handler.ServeHTTP(resp, limitedFreeJSONRequest(t, `{"n":1}`))
+	if resp.Code != http.StatusOK {
+		t.Fatalf("fallback request status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	if len(authHeaders) != 2 {
+		t.Fatalf("expected primary then fallback attempts, got %d: %v", len(authHeaders), authHeaders)
+	}
+	if authHeaders[0] != "Bearer primary-key" || authHeaders[1] != "Bearer fallback-key" {
+		t.Fatalf("unexpected auth rotation: %v", authHeaders)
+	}
+}
+
+func TestLimitedFreeKeysRotateAcrossRequests(t *testing.T) {
+	var authHeaders []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authHeaders = append(authHeaders, r.Header.Get("Authorization"))
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": []map[string]any{{"b64_json": "ok"}},
+		})
+	}))
+	defer upstream.Close()
+	upstreamURL, _ := url.Parse(upstream.URL)
+
+	handler := newProxyHandler(config{
+		UpstreamBase:          upstreamURL,
+		LimitedFreeKeys:       []string{"primary-key", "fallback-key"},
+		LimitedFreeDailyMax:   10,
+		LimitedFreeDaily4KMax: 5,
+		RateLimitSalt:         "test-salt",
+		RateLimitStorePath:    filepath.Join(t.TempDir(), "usage.json"),
+	})
+
+	firstResp := httptest.NewRecorder()
+	handler.ServeHTTP(firstResp, limitedFreeJSONRequest(t, `{"n":1}`))
+	if firstResp.Code != http.StatusOK {
+		t.Fatalf("first request status=%d body=%s", firstResp.Code, firstResp.Body.String())
+	}
+	secondResp := httptest.NewRecorder()
+	secondReq := limitedFreeJSONRequest(t, `{"n":1}`)
+	secondReq.Header.Set(deviceHeader, "device-b")
+	handler.ServeHTTP(secondResp, secondReq)
+	if secondResp.Code != http.StatusOK {
+		t.Fatalf("second request status=%d body=%s", secondResp.Code, secondResp.Body.String())
+	}
+	if len(authHeaders) != 2 {
+		t.Fatalf("expected 2 upstream attempts, got %d: %v", len(authHeaders), authHeaders)
+	}
+	if authHeaders[0] != "Bearer primary-key" || authHeaders[1] != "Bearer fallback-key" {
+		t.Fatalf("expected round-robin start keys, got %v", authHeaders)
+	}
+}
+
 func TestLimitedFreeUpstreamTimeoutReturns504WithoutRetryOrQuotaCharge(t *testing.T) {
 	upstreamHits := 0
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

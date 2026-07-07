@@ -1732,7 +1732,7 @@ export default function SettingsModal() {
               {/* 5. API Key */}
               <div className="block">
                 <span className="mb-1.5 block text-sm text-gray-600 dark:text-gray-300">
-                  使用方式 <span className="text-xs font-normal text-gray-400 dark:text-gray-500">（{LIMITED_FREE_API_KEY_LABEL}：每天 10 张、单次最多 2 张，当前只开放 1K/2K，文生图/改图合计；你也可以随时切到 {CUSTOM_API_KEY_LABEL}）</span>
+                  使用方式 <span className="text-xs font-normal text-gray-400 dark:text-gray-500">（{LIMITED_FREE_API_KEY_LABEL}：按天累计最多 10 张，每次请求最多 2 张，当前只开放 1K/2K，文生图/改图合计；你也可以随时切到 {CUSTOM_API_KEY_LABEL}）</span>
                 </span>
                 {canUseLimitedFreeKey && (
                   <div className="mb-2">
@@ -1740,7 +1740,7 @@ export default function SettingsModal() {
                       value={apiKeySource}
                       onChange={handleApiKeySourceChange}
                       options={[
-                        { label: `${LIMITED_FREE_API_KEY_LABEL}（默认，每天 10 张、单次最多 2 张，当前只开放 1K/2K）`, value: 'limited-free' },
+                        { label: `${LIMITED_FREE_API_KEY_LABEL}（默认，按天累计最多 10 张，每次请求最多 2 张，当前只开放 1K/2K）`, value: 'limited-free' },
                         { label: CUSTOM_API_KEY_LABEL, value: 'custom' },
                       ]}
                     />
@@ -1748,7 +1748,7 @@ export default function SettingsModal() {
                 )}
                 {apiKeySource === 'limited-free' ? (
                   <div className="rounded-xl border border-blue-200/70 bg-blue-50/80 px-3 py-2.5 text-xs leading-5 text-blue-700 dark:border-blue-500/20 dark:bg-blue-500/10 dark:text-blue-200">
-                    现在就是{LIMITED_FREE_API_KEY_LABEL}：每天 10 张、单次最多 2 张，当前只开放 1K/2K，文生图/改图合计，直接用就行。请求会通过站内代理转发，页面不会展示真实 key。要改成你自己的 API Key、Base URL 或其他平台，再切到「{CUSTOM_API_KEY_LABEL}」即可。
+                    现在就是{LIMITED_FREE_API_KEY_LABEL}：按天累计最多 10 张，每次请求最多 2 张，当前只开放 1K/2K，文生图/改图合计，直接用就行。请求会通过站内代理转发，页面不会展示真实 key。要改成你自己的 API Key、Base URL 或其他平台，再切到「{CUSTOM_API_KEY_LABEL}」即可。
                   </div>
                 ) : (
                   <div className="relative">

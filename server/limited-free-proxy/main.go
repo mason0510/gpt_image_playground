@@ -52,11 +52,18 @@ type config struct {
 	ListenAddr            string
 	UpstreamBase          *url.URL
 	LimitedFreeKey        string
+	LimitedFreeKeys       []string
 	LimitedFreeDailyMax   int
 	LimitedFreeDaily4KMax int
 	UpstreamTimeout       time.Duration
 	RateLimitSalt         string
 	RateLimitStorePath    string
+}
+
+type limitedFreeKeyRing struct {
+	mu   sync.Mutex
+	keys []string
+	next int
 }
 
 type usageRecord struct {
@@ -103,11 +110,12 @@ func main() {
 	}
 
 	log.Printf(
-		"imagination-space-api-proxy listening on %s upstream=%s upstream_timeout=%s limited_free_key_configured=%t limited_free_daily_max=%d rate_limit_store_configured=%t",
+		"imagination-space-api-proxy listening on %s upstream=%s upstream_timeout=%s limited_free_key_configured=%t limited_free_key_count=%d limited_free_daily_max=%d rate_limit_store_configured=%t",
 		cfg.ListenAddr,
 		cfg.UpstreamBase.Redacted(),
 		normalizeUpstreamTimeout(cfg).String(),
-		cfg.LimitedFreeKey != "",
+		limitedFreeKeyCount(cfg) > 0,
+		limitedFreeKeyCount(cfg),
 		cfg.LimitedFreeDailyMax,
 		cfg.RateLimitStorePath != "",
 	)
@@ -157,10 +165,21 @@ func loadConfig() (config, error) {
 		upstreamTimeout = time.Duration(parsed) * time.Second
 	}
 
+	limitedFreeKeys := parseLimitedFreeKeys(
+		os.Getenv("IMAGINATION_SPACE_LIMITED_FREE_API_KEY"),
+		os.Getenv("IMAGINATION_SPACE_LIMITED_FREE_API_KEYS"),
+		os.Getenv("IMAGINATION_SPACE_LIMITED_FREE_FALLBACK_API_KEY"),
+	)
+	limitedFreeKey := ""
+	if len(limitedFreeKeys) > 0 {
+		limitedFreeKey = limitedFreeKeys[0]
+	}
+
 	return config{
 		ListenAddr:            listenAddr,
 		UpstreamBase:          upstream,
-		LimitedFreeKey:        strings.TrimSpace(os.Getenv("IMAGINATION_SPACE_LIMITED_FREE_API_KEY")),
+		LimitedFreeKey:        limitedFreeKey,
+		LimitedFreeKeys:       limitedFreeKeys,
 		LimitedFreeDailyMax:   dailyMax,
 		LimitedFreeDaily4KMax: daily4KMax,
 		UpstreamTimeout:       upstreamTimeout,
@@ -176,10 +195,70 @@ func normalizeUpstreamTimeout(cfg config) time.Duration {
 	return time.Duration(defaultUpstreamTimeoutSeconds) * time.Second
 }
 
+func parseLimitedFreeKeys(values ...string) []string {
+	seen := map[string]struct{}{}
+	keys := make([]string, 0, len(values))
+	for _, raw := range values {
+		for _, candidate := range strings.FieldsFunc(raw, func(r rune) bool {
+			return r == ',' || r == '\n' || r == '\r' || r == '\t' || r == ' '
+		}) {
+			key := strings.TrimSpace(candidate)
+			if key == "" {
+				continue
+			}
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+func limitedFreeKeysFromConfig(cfg config) []string {
+	if len(cfg.LimitedFreeKeys) > 0 {
+		return parseLimitedFreeKeys(strings.Join(cfg.LimitedFreeKeys, "\n"))
+	}
+	return parseLimitedFreeKeys(cfg.LimitedFreeKey)
+}
+
+func limitedFreeKeyCount(cfg config) int {
+	return len(limitedFreeKeysFromConfig(cfg))
+}
+
+func newLimitedFreeKeyRing(cfg config) *limitedFreeKeyRing {
+	return &limitedFreeKeyRing{keys: limitedFreeKeysFromConfig(cfg)}
+}
+
+func (r *limitedFreeKeyRing) Count() int {
+	if r == nil {
+		return 0
+	}
+	return len(r.keys)
+}
+
+func (r *limitedFreeKeyRing) KeysForRequest() []string {
+	if r == nil || len(r.keys) == 0 {
+		return nil
+	}
+	r.mu.Lock()
+	start := r.next
+	r.next = (r.next + 1) % len(r.keys)
+	r.mu.Unlock()
+
+	keys := make([]string, 0, len(r.keys))
+	for i := 0; i < len(r.keys); i++ {
+		keys = append(keys, r.keys[(start+i)%len(r.keys)])
+	}
+	return keys
+}
+
 func newProxyHandler(cfg config) http.Handler {
 	upstreamTimeout := normalizeUpstreamTimeout(cfg)
 	client := &http.Client{Timeout: upstreamTimeout}
 	limiter := newFreeUsageLimiter(cfg)
+	keyRing := newLimitedFreeKeyRing(cfg)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/healthz" {
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -204,7 +283,7 @@ func newProxyHandler(cfg config) http.Handler {
 			}
 		}()
 		if limitedFree {
-			if cfg.LimitedFreeKey == "" {
+			if keyRing.Count() == 0 {
 				writeProxyError(w, http.StatusServiceUnavailable, "限时免费 key 暂不可用，请填写自己的 API Key")
 				return
 			}
@@ -242,7 +321,7 @@ func newProxyHandler(cfg config) http.Handler {
 					w.Header().Set("X-Imagination-Space-Free-Max-Per-Request", strconv.Itoa(maxImagesPerRequest))
 					writeJSON(w, http.StatusBadRequest, map[string]any{
 						"error": map[string]any{
-							"message":   fmt.Sprintf("限时免费 key 单次最多生成 %d 张图，请降低数量后重试。", maxImagesPerRequest),
+							"message":   fmt.Sprintf("限时免费 key 每次请求最多生成 %d 张图，请降低数量后重试。", maxImagesPerRequest),
 							"type":      "invalid_request_error",
 							"code":      "free_request_image_limit",
 							"limit":     maxImagesPerRequest,
@@ -304,13 +383,17 @@ func newProxyHandler(cfg config) http.Handler {
 		copyRequestHeaders(outReq.Header, r.Header)
 		setForwardedHeaders(outReq, r)
 
+		var limitedFreeAuthKeys []string
 		if limitedFree {
-			outReq.Header.Set("Authorization", "Bearer "+cfg.LimitedFreeKey)
+			limitedFreeAuthKeys = keyRing.KeysForRequest()
+			if len(limitedFreeAuthKeys) > 0 {
+				outReq.Header.Set("Authorization", "Bearer "+limitedFreeAuthKeys[0])
+			}
 			outReq.Header.Del(limitedFreeHeader)
 			outReq.Header.Del(deviceHeader)
 		}
 
-		resp, respBody, err := doUpstreamRequestWithRetry(client, outReq)
+		resp, respBody, err := doUpstreamRequestWithRetry(client, outReq, limitedFreeAuthKeys)
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(r.Context().Err(), context.Canceled) {
 				return
@@ -356,13 +439,17 @@ func newProxyHandler(cfg config) http.Handler {
 	})
 }
 
-func doUpstreamRequestWithRetry(client *http.Client, req *http.Request) (*http.Response, []byte, error) {
+func doUpstreamRequestWithRetry(client *http.Client, req *http.Request, limitedFreeAuthKeys []string) (*http.Response, []byte, error) {
 	if client == nil || req == nil {
 		return nil, nil, fmt.Errorf("invalid upstream request")
 	}
 	attempts := 1
 	if shouldRetryImageRequest(req) {
 		attempts = maxImageRetryCount
+	}
+	limitedFreeAuthKeys = parseLimitedFreeKeys(strings.Join(limitedFreeAuthKeys, "\n"))
+	if len(limitedFreeAuthKeys) > attempts {
+		attempts = len(limitedFreeAuthKeys)
 	}
 	var lastResp *http.Response
 	var lastBody []byte
@@ -372,8 +459,12 @@ func doUpstreamRequestWithRetry(client *http.Client, req *http.Request) (*http.R
 		if err != nil {
 			return nil, nil, err
 		}
+		if len(limitedFreeAuthKeys) > 0 {
+			keyIndex := (attempt - 1) % len(limitedFreeAuthKeys)
+			clonedReq.Header.Set("Authorization", "Bearer "+limitedFreeAuthKeys[keyIndex])
+		}
 		resp, body, err := doSingleUpstreamRequest(client, clonedReq)
-		if err == nil && !shouldRetryUpstreamResponse(clonedReq, resp, body) {
+		if err == nil && !shouldRetryUpstreamResponse(clonedReq, resp, body, len(limitedFreeAuthKeys) > 1) {
 			return resp, body, nil
 		}
 		if resp != nil && err == nil {
@@ -389,7 +480,7 @@ func doUpstreamRequestWithRetry(client *http.Client, req *http.Request) (*http.R
 			if errors.Is(err, context.Canceled) || errors.Is(clonedReq.Context().Err(), context.Canceled) {
 				return nil, nil, err
 			}
-			if isTimeoutError(err) {
+			if isTimeoutError(err) && len(limitedFreeAuthKeys) < 2 {
 				return nil, nil, err
 			}
 		}
@@ -468,9 +559,31 @@ func shouldRetryImageRequest(req *http.Request) bool {
 	return strings.Contains(req.URL.EscapedPath(), "/images/")
 }
 
-func shouldRetryUpstreamResponse(req *http.Request, resp *http.Response, body []byte) bool {
-	if !shouldRetryImageRequest(req) || resp == nil {
+func shouldRetryUpstreamResponse(req *http.Request, resp *http.Response, body []byte, hasLimitedFreeFallbackKey bool) bool {
+	if resp == nil {
 		return false
+	}
+	if hasLimitedFreeFallbackKey && isLimitedFreeKeyFailureResponse(resp, body) {
+		return true
+	}
+	if !shouldRetryImageRequest(req) {
+		return false
+	}
+	if resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout {
+		return true
+	}
+	if resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices && len(bytes.TrimSpace(body)) == 0 {
+		return true
+	}
+	return false
+}
+
+func isLimitedFreeKeyFailureResponse(resp *http.Response, body []byte) bool {
+	if resp == nil {
+		return false
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return true
 	}
 	if resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout {
 		return true

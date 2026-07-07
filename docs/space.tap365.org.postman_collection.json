@@ -1,0 +1,267 @@
+{
+  "info": {
+    "_postman_id": "f7c58c5f-5fe7-4be9-a157-8fd4e9bb7f2f",
+    "name": "Space.tap365.org 主 API",
+    "description": "根据 docs/API.md 生成的最小可导入 Postman Collection。主语义来源仅为 docs/API.md，不包含 mock API。",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "https://space.tap365.org/api-proxy"
+    },
+    {
+      "key": "api_key",
+      "value": ""
+    },
+    {
+      "key": "limited_free_sentinel",
+      "value": "__IMAGINATION_SPACE_LIMITED_FREE_KEY__"
+    },
+    {
+      "key": "device_fingerprint",
+      "value": "replace-me"
+    }
+  ],
+  "item": [
+    {
+      "name": "Models",
+      "item": [
+        {
+          "name": "GET /v1/models",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{api_key}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/models",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "models"
+              ]
+            },
+            "description": "获取模型列表。"
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Images API",
+      "item": [
+        {
+          "name": "POST /v1/images/generations",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{api_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"gpt-image-2\",\n  \"prompt\": \"一只可爱的猫咪坐在窗边\",\n  \"size\": \"1024x1024\",\n  \"quality\": \"standard\",\n  \"output_format\": \"png\",\n  \"n\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/v1/images/generations",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "images",
+                "generations"
+              ]
+            },
+            "description": "文本生图。"
+          },
+          "response": []
+        },
+        {
+          "name": "POST /v1/images/edits",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{api_key}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "model",
+                  "value": "gpt-image-2",
+                  "type": "text"
+                },
+                {
+                  "key": "prompt",
+                  "value": "把猫咪改成橘色",
+                  "type": "text"
+                },
+                {
+                  "key": "image",
+                  "type": "file",
+                  "src": ""
+                },
+                {
+                  "key": "mask",
+                  "type": "file",
+                  "src": ""
+                },
+                {
+                  "key": "size",
+                  "value": "1024x1024",
+                  "type": "text"
+                },
+                {
+                  "key": "n",
+                  "value": "1",
+                  "type": "text"
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/v1/images/edits",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "images",
+                "edits"
+              ]
+            },
+            "description": "图片编辑。导入后手动选择 image 文件；mask 可选。"
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Responses API",
+      "item": [
+        {
+          "name": "POST /v1/responses",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{api_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"gpt-5.4\",\n  \"input\": \"生成一张可爱的猫咪图片\",\n  \"tools\": [\n    {\n      \"type\": \"image_generation\",\n      \"action\": \"auto\",\n      \"size\": \"1024x1024\",\n      \"output_format\": \"png\"\n    }\n  ],\n  \"stream\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/v1/responses",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "responses"
+              ]
+            },
+            "description": "Responses API 非流式示例。"
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Limited Free",
+      "item": [
+        {
+          "name": "GET /v1/limited-free/quota",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{limited_free_sentinel}}",
+                "type": "text"
+              },
+              {
+                "key": "X-Imagination-Space-Key-Mode",
+                "value": "limited-free",
+                "type": "text"
+              },
+              {
+                "key": "X-Imagination-Space-Device-Fingerprint",
+                "value": "{{device_fingerprint}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/limited-free/quota",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "limited-free",
+                "quota"
+              ]
+            },
+            "description": "限时免费 key 剩余额度查询。按 docs/API.md 记录，2026-06-20 线上同源代理版本可能仍返回 403。"
+          },
+          "response": []
+        }
+      ]
+    }
+  ]
+}

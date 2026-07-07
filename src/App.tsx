@@ -22,6 +22,7 @@ import SupportPromptModal from './components/SupportPromptModal'
 import AnnouncementModal from './components/AnnouncementModal'
 import ComplianceGate from './components/ComplianceGate'
 import DebugPage from './components/DebugPage'
+import FloatingTicketButton from './components/FloatingTicketButton'
 import { FavoriteCollectionPickerModal, FavoriteCollectionsView, ManageCollectionsModal } from './components/FavoriteCollections'
 import { useGlobalClickSuppression } from './lib/clickSuppression'
 
@@ -144,6 +145,7 @@ function DebugApp() {
       <MaskEditorModal />
       <ImageContextMenu />
       <ComplianceGate />
+      <FloatingTicketButton />
     </div>
   )
 }

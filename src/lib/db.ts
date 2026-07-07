@@ -11,6 +11,7 @@ const THUMBNAIL_QUALITY = 0.9
 const THUMBNAIL_VERSION = 2
 const STORAGE_REDUCED_IMAGE_QUALITIES = [0.92, 0.86, 0.8, 0.72]
 const STORAGE_REDUCED_IMAGE_MAX_EDGES = [undefined, 3072, 2048, 1536, 1024] as const
+const HTTP_IMAGE_URL_RE = /^https?:\/\//i
 
 export const CURRENT_THUMBNAIL_VERSION = THUMBNAIL_VERSION
 
@@ -245,6 +246,15 @@ export async function storeImage(dataUrl: string, source: NonNullable<StoredImag
   const id = await hashDataUrl(dataUrl)
   const existing = await getImage(id)
   if (!existing) {
+    if (HTTP_IMAGE_URL_RE.test(dataUrl)) {
+      await putImage({
+        id,
+        dataUrl,
+        createdAt: Date.now(),
+        source,
+      })
+      return id
+    }
     const thumbnail = await safeCreateImageThumbnail(dataUrl)
     await putImage({
       id,
