@@ -7,6 +7,8 @@ import {
   DEFAULT_OPENAI_PROFILE_ID,
   DEFAULT_RESPONSES_MODEL,
   DEFAULT_SETTINGS,
+  GROK_IMAGE_EDIT_MODEL,
+  GROK_IMAGE_MODEL,
   createDefaultOpenAIProfile,
   createDefaultFalProfile,
   findEquivalentApiProfile,
@@ -766,6 +768,7 @@ describe('custom providers', () => {
     const openaiProfile = createDefaultOpenAIProfile({
       baseUrl: 'https://api.compat.example.com/v1',
       model: 'custom-openai-model',
+      editModel: 'custom-openai-edit-model',
       apiProxy: false,
     })
 
@@ -775,7 +778,33 @@ describe('custom providers', () => {
     expect(falProfile.baseUrl).toBe(DEFAULT_FAL_BASE_URL)
     expect(restoredProfile.baseUrl).toBe('https://api.compat.example.com/v1')
     expect(restoredProfile.model).toBe('custom-openai-model')
+    expect(restoredProfile.editModel).toBe('custom-openai-edit-model')
     expect(restoredProfile.apiProxy).toBe(false)
+  })
+
+  it('normalizes and exposes a separate Grok edit model on the active profile', () => {
+    const normalized = normalizeSettings({
+      profiles: [
+        createDefaultOpenAIProfile({
+          id: 'grok-image',
+          name: 'Grok Image',
+          baseUrl: 'https://sub-lb.tap365.org/v1',
+          apiKey: 'test-key',
+          model: GROK_IMAGE_MODEL,
+          editModel: GROK_IMAGE_EDIT_MODEL,
+        }),
+      ],
+      activeProfileId: 'grok-image',
+    })
+
+    const activeProfile = getActiveApiProfile(normalized)
+
+    expect(normalized.profiles[0].editModel).toBe(GROK_IMAGE_EDIT_MODEL)
+    expect(activeProfile).toMatchObject({
+      model: GROK_IMAGE_MODEL,
+      editModel: GROK_IMAGE_EDIT_MODEL,
+      apiMode: 'images',
+    })
   })
 
   it('keeps both OpenAI 兼容接口 and SubLB built-in providers', () => {

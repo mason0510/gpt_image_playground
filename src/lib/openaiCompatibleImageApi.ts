@@ -725,6 +725,7 @@ async function callImagesApiSingle(opts: CallApiOptions, profile: ApiProfile, cu
     ? `${PROMPT_REWRITE_GUARD_PREFIX}\n${originalPrompt}`
     : originalPrompt
   const isEdit = inputImageDataUrls.length > 0
+  const requestModel = getImageRequestModel(profile, isEdit)
   const mime = MIME_MAP[params.output_format] || 'image/png'
   const proxyConfig = readClientDevProxyConfig()
   const useApiProxy = isLimitedFreeApiKey(profile.apiKey) || shouldUseApiProxy(profile.apiProxy, proxyConfig)
@@ -740,7 +741,7 @@ async function callImagesApiSingle(opts: CallApiOptions, profile: ApiProfile, cu
 
     if (isEdit) {
       const formData = new FormData()
-      formData.append('model', profile.model)
+      formData.append('model', requestModel)
       formData.append('prompt', prompt)
       formData.append('size', params.size)
       formData.append('output_format', params.output_format)
@@ -798,7 +799,7 @@ async function callImagesApiSingle(opts: CallApiOptions, profile: ApiProfile, cu
       }, traceMeta(profile, useApiProxy, 'images-edits'))
     } else {
       const body: Record<string, unknown> = {
-        model: profile.model,
+        model: requestModel,
         prompt,
         size: params.size,
         output_format: params.output_format,
@@ -900,9 +901,17 @@ function resolveTemplateValue(value: unknown, context: Record<string, unknown>):
   return value
 }
 
+function getImageRequestModel(profile: ApiProfile, isEdit: boolean): string {
+  return isEdit && profile.editModel?.trim() ? profile.editModel.trim() : profile.model
+}
+
 function createCustomProviderContext(opts: CallApiOptions, profile: ApiProfile) {
+  const isEdit = opts.inputImageDataUrls.length > 0
+  const requestModel = getImageRequestModel(profile, isEdit)
   return {
     profile,
+    isEdit,
+    requestModel,
     prompt: opts.prompt,
     params: opts.params,
     inputImages: {

@@ -28,6 +28,8 @@ import {
   normalizeCustomProviderDefinition,
   normalizeSettings,
   normalizeStreamPartialImages,
+  GROK_IMAGE_EDIT_MODEL,
+  GROK_IMAGE_MODEL,
   switchApiProfileProvider,
 } from '../lib/apiProfiles'
 import { copyTextToClipboard, getClipboardFailureMessage } from '../lib/clipboard'
@@ -549,6 +551,7 @@ export default function SettingsModal() {
         name: profile.name.trim() || (profile.id === DEFAULT_OPENAI_PROFILE_ID ? '默认' : '新配置'),
         baseUrl: normalizedBaseUrl,
         model: profile.model.trim() || defaultModel,
+        editModel: profile.editModel?.trim() || undefined,
         timeout: Number(profile.timeout) || DEFAULT_SETTINGS.timeout,
         apiProxy: nextApiProxy,
         apiMode: 'images',
@@ -600,6 +603,7 @@ export default function SettingsModal() {
       }
       const model = profile.model.trim() || getDefaultModelForMode(profile.apiMode)
       url.searchParams.set('model', !options.includeApiKey && options.useNewApiModel ? '{model}' : model)
+      if (profile.editModel?.trim()) url.searchParams.set('editModel', profile.editModel.trim())
       if (profile.codexCli) url.searchParams.set('codexCli', 'true')
       if (profile.streamImages !== DEFAULT_SETTINGS.streamImages) url.searchParams.set('streamImages', String(Boolean(profile.streamImages)))
       if (profile.streamPartialImages !== DEFAULT_STREAM_PARTIAL_IMAGES) url.searchParams.set('streamPartialImages', String(normalizeStreamPartialImages(profile.streamPartialImages)))
@@ -1823,6 +1827,28 @@ export default function SettingsModal() {
                   )}
                 </div>
               </label>
+
+              {isBuiltInOpenAICompatibleProvider(activeProfile.provider) && (
+                <label className="block">
+                  <span className="mb-1.5 block text-sm text-gray-600 dark:text-gray-300">
+                    编辑模型 ID（可选）
+                  </span>
+                  <input
+                    value={activeProfile.editModel ?? ''}
+                    onChange={(e) => updateActiveProfile({ editModel: e.target.value })}
+                    onBlur={(e) => commitActiveProfilePatch({ editModel: e.target.value })}
+                    type="text"
+                    placeholder={`默认复用模型 ID；Grok 可填 ${GROK_IMAGE_EDIT_MODEL}`}
+                    className="w-full rounded-xl border border-gray-200/70 bg-white/60 px-3 py-2.5 text-sm text-gray-700 outline-none transition focus:border-blue-300 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-gray-200 dark:focus:border-blue-500/50"
+                  />
+                  <div data-selectable-text className="mt-1.5 text-xs text-gray-500 dark:text-gray-500">
+                    文生图使用“模型 ID”，改图优先使用这里的编辑模型；留空则复用模型 ID。
+                    Grok 接入建议：生成 <code className="rounded bg-gray-100 px-1 py-0.5 dark:bg-white/[0.06]">{GROK_IMAGE_MODEL}</code>，
+                    编辑 <code className="rounded bg-gray-100 px-1 py-0.5 dark:bg-white/[0.06]">{GROK_IMAGE_EDIT_MODEL}</code>。
+                    支持通过查询参数覆盖：<code className="rounded bg-gray-100 px-1 py-0.5 dark:bg-white/[0.06]">?editModel=</code>。
+                  </div>
+                </label>
+              )}
 
               {/* 8. 流式传输 + 中间步骤图像数 */}
               {isBuiltInOpenAICompatibleProvider(activeProfile.provider) && (

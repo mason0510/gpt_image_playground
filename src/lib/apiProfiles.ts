@@ -31,6 +31,9 @@ export const DEFAULT_IMAGES_MODEL = 'gpt-image-2'
 export const DEFAULT_RESPONSES_MODEL = 'gpt-5.4'
 export const DEFAULT_FAL_BASE_URL = ''
 export const DEFAULT_FAL_MODEL = 'openai/gpt-image-2'
+export const GROK_IMAGE_MODEL = 'grok-imagine-1.0'
+export const GROK_IMAGE_EDIT_MODEL = 'grok-imagine-1.0-edit'
+export const GROK_IMAGE_SIZES = ['1024x1024', '1024x1792', '1280x720', '1792x1024', '720x1280'] as const
 export const DEFAULT_OPENAI_PROFILE_ID = 'default-openai'
 export const DEFAULT_API_TIMEOUT = 600
 
@@ -41,7 +44,7 @@ const DEFAULT_CUSTOM_PROVIDER_PATHS = {
   taskPath: 'images/tasks/{task_id}',
 }
 const DEFAULT_GENERATE_BODY = {
-  model: '$profile.model',
+  model: '$requestModel',
   prompt: '$prompt',
   size: '$params.size',
   quality: '$params.quality',
@@ -381,6 +384,7 @@ export function switchApiProfileProvider(profile: ApiProfile, provider: ApiProvi
     [profile.provider]: {
       baseUrl: profile.baseUrl,
       model: profile.model,
+      editModel: profile.editModel,
       apiMode: profile.apiMode,
       codexCli: profile.codexCli,
       apiProxy: profile.apiProxy,
@@ -397,6 +401,7 @@ export function switchApiProfileProvider(profile: ApiProfile, provider: ApiProvi
       provider,
       baseUrl: savedDraft?.baseUrl ?? DEFAULT_FAL_BASE_URL,
       model: savedDraft?.model ?? DEFAULT_FAL_MODEL,
+      editModel: savedDraft?.editModel,
       apiMode: 'images',
       codexCli: false,
       apiProxy: false,
@@ -414,6 +419,7 @@ export function switchApiProfileProvider(profile: ApiProfile, provider: ApiProvi
       provider,
       baseUrl: savedDraft?.baseUrl ?? DEFAULT_BASE_URL,
       model: savedDraft?.model ?? DEFAULT_IMAGES_MODEL,
+      editModel: savedDraft?.editModel,
       apiMode: 'images',
       codexCli: savedDraft?.codexCli ?? (switchedFromOpenAICompatible ? profile.codexCli : false),
       apiProxy: savedDraft?.apiProxy ?? DEFAULT_OPENAI_API_PROXY,
@@ -431,6 +437,7 @@ export function switchApiProfileProvider(profile: ApiProfile, provider: ApiProvi
       provider: customProvider.id,
       baseUrl: savedDraft?.baseUrl ?? (shouldUseOpenAIDefaults ? DEFAULT_BASE_URL : profile.baseUrl || DEFAULT_BASE_URL),
       model: savedDraft?.model ?? (shouldUseOpenAIDefaults ? DEFAULT_IMAGES_MODEL : profile.model || DEFAULT_IMAGES_MODEL),
+      editModel: savedDraft?.editModel ?? (shouldUseOpenAIDefaults ? undefined : profile.editModel),
       apiMode: 'images',
       codexCli: false,
       apiProxy: false,
@@ -446,6 +453,7 @@ export function switchApiProfileProvider(profile: ApiProfile, provider: ApiProvi
     provider,
     baseUrl: savedDraft?.baseUrl ?? DEFAULT_BASE_URL,
     model: savedDraft?.model ?? DEFAULT_IMAGES_MODEL,
+    editModel: savedDraft?.editModel,
     apiMode: 'images',
     codexCli: savedDraft?.codexCli ?? profile.codexCli,
     apiProxy: savedDraft?.apiProxy ?? DEFAULT_OPENAI_API_PROXY,
@@ -461,6 +469,7 @@ function normalizeProviderDraft(input: unknown, provider: ApiProvider, customPro
   const fallback = provider === 'fal' ? createDefaultFalProfile() : provider === 'sublb' ? createDefaultSubLBProfile() : createDefaultOpenAIProfile()
   const baseUrl = typeof input.baseUrl === 'string' ? input.baseUrl : undefined
   const model = typeof input.model === 'string' && input.model.trim() ? input.model : undefined
+  const editModel = typeof input.editModel === 'string' && input.editModel.trim() ? input.editModel.trim() : undefined
   const apiMode = 'images'
   const knownProvider = provider === 'fal' || provider === 'openai' || provider === 'sublb' || customProviderIds.has(provider)
   if (!knownProvider) return undefined
@@ -470,6 +479,7 @@ function normalizeProviderDraft(input: unknown, provider: ApiProvider, customPro
       ? baseUrl?.trim().replace(/\/+$/, '')
       : baseUrl,
     model,
+    editModel,
     apiMode,
     codexCli: typeof input.codexCli === 'boolean' ? input.codexCli : fallback.codexCli,
     apiProxy: typeof input.apiProxy === 'boolean' ? input.apiProxy : fallback.apiProxy,
@@ -516,6 +526,7 @@ export function normalizeApiProfile(input: unknown, fallback?: Partial<ApiProfil
     model: typeof record.model === 'string' && record.model.trim()
       ? (isLegacyFalProfile && record.model.trim() === DEFAULT_FAL_MODEL ? DEFAULT_IMAGES_MODEL : record.model)
       : defaults.model,
+    editModel: typeof record.editModel === 'string' && record.editModel.trim() ? record.editModel.trim() : defaults.editModel,
     timeout: typeof record.timeout === 'number' && Number.isFinite(record.timeout) ? record.timeout : defaults.timeout,
     apiMode: 'images',
     codexCli: Boolean(record.codexCli),
@@ -682,6 +693,7 @@ export function getActiveApiProfile(settings: Partial<AppSettings> | unknown): A
     baseUrl: typeof record.baseUrl === 'string' ? record.baseUrl : profile.baseUrl,
     apiKey: typeof record.apiKey === 'string' ? record.apiKey : profile.apiKey,
     model: typeof record.model === 'string' && record.model.trim() ? record.model : profile.model,
+    editModel: typeof record.editModel === 'string' && record.editModel.trim() ? record.editModel.trim() : profile.editModel,
     timeout: typeof record.timeout === 'number' && Number.isFinite(record.timeout) ? record.timeout : profile.timeout,
     apiMode: 'images',
     codexCli: typeof record.codexCli === 'boolean' ? record.codexCli : profile.codexCli,
@@ -737,6 +749,7 @@ function getApiProfileDedupKey(profile: ApiProfile): string {
     profile.baseUrl.trim().replace(/\/+$/, '').toLowerCase(),
     profile.apiKey.trim(),
     profile.model.trim(),
+    (profile.editModel ?? '').trim(),
     profile.apiMode,
   ])
 }
@@ -746,6 +759,7 @@ function getApiProfileConnectionKey(profile: ApiProfile): string {
     profile.provider,
     profile.baseUrl.trim().replace(/\/+$/, '').toLowerCase(),
     profile.model.trim(),
+    (profile.editModel ?? '').trim(),
     profile.apiMode,
   ])
 }

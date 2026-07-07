@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_PARAMS } from '../types'
-import { DEFAULT_SETTINGS } from './apiProfiles'
+import { DEFAULT_SETTINGS, GROK_IMAGE_EDIT_MODEL, GROK_IMAGE_MODEL } from './apiProfiles'
 import { callImageApi } from './api'
 
 describe('callImageApi', () => {
@@ -8,6 +8,64 @@ describe('callImageApi', () => {
     vi.restoreAllMocks()
     vi.unstubAllEnvs()
     vi.useRealTimers()
+  })
+
+  it('uses editModel for Images API edits and keeps model for generations', async () => {
+    const inputDataUrl = 'data:image/png;base64,aW1hZ2U='
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      if (url.startsWith('data:')) {
+        return new Response(new Blob(['image'], { type: 'image/png' }), {
+          status: 200,
+          headers: { 'Content-Type': 'image/png' },
+        })
+      }
+
+      if (url.endsWith('/images/edits')) {
+        const form = (init as RequestInit).body as FormData
+        expect(form.get('model')).toBe(GROK_IMAGE_EDIT_MODEL)
+      }
+
+      if (url.endsWith('/images/generations')) {
+        const body = JSON.parse(String((init as RequestInit).body))
+        expect(body.model).toBe(GROK_IMAGE_MODEL)
+      }
+
+      return new Response(JSON.stringify({ data: [{ b64_json: 'aW1hZ2U=' }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    })
+
+    const settings = {
+      ...DEFAULT_SETTINGS,
+      apiKey: 'test-key',
+      model: GROK_IMAGE_MODEL,
+      editModel: GROK_IMAGE_EDIT_MODEL,
+      profiles: [{
+        ...DEFAULT_SETTINGS.profiles[0],
+        model: GROK_IMAGE_MODEL,
+        editModel: GROK_IMAGE_EDIT_MODEL,
+        apiKey: 'test-key',
+      }],
+    }
+
+    await callImageApi({
+      settings,
+      prompt: 'prompt',
+      params: { ...DEFAULT_PARAMS },
+      inputImageDataUrls: [],
+    })
+
+    await callImageApi({
+      settings,
+      prompt: 'prompt',
+      params: { ...DEFAULT_PARAMS },
+      inputImageDataUrls: [inputDataUrl],
+    })
+
+    expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith('/images/generations'))).toBe(true)
+    expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith('/images/edits'))).toBe(true)
   })
 
   it.each([false, true])(

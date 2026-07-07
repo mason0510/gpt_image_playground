@@ -4,6 +4,8 @@ import {
   createDefaultOpenAIProfile,
   DEFAULT_IMAGES_MODEL,
   DEFAULT_SETTINGS,
+  GROK_IMAGE_EDIT_MODEL,
+  GROK_IMAGE_MODEL,
   normalizeSettings,
 } from './apiProfiles'
 import { buildSettingsFromUrlParams, clearUrlSettingParams, hasUrlSettingParams } from './urlSettings'
@@ -39,6 +41,23 @@ describe('URL settings params', () => {
       baseUrl: 'https://api.example.com/v1',
       apiKey: 'test-key',
       model: 'custom-image-model',
+      apiMode: 'images',
+    })
+  })
+
+  it('uses editModel from URL params for OpenAI-compatible edit requests', () => {
+    const current = normalizeSettings(DEFAULT_SETTINGS)
+    const next = normalizeSettings({
+      ...current,
+      ...buildSettingsFromUrlParams(current, new URLSearchParams(`apiUrl=https://sub-lb.tap365.org/v1&apiKey=test-key&model=${GROK_IMAGE_MODEL}&editModel=${GROK_IMAGE_EDIT_MODEL}`)),
+    })
+
+    expect(next.profiles.find((profile) => profile.id === next.activeProfileId)).toMatchObject({
+      provider: 'openai',
+      baseUrl: 'https://sub-lb.tap365.org/v1',
+      apiKey: 'test-key',
+      model: GROK_IMAGE_MODEL,
+      editModel: GROK_IMAGE_EDIT_MODEL,
       apiMode: 'images',
     })
   })
