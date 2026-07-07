@@ -6,7 +6,7 @@ import { getActiveApiProfile, isBuiltInOpenAICompatibleProvider, normalizeSettin
 import { DEFAULT_FAL_IMAGE_SIZE, getChangedParams, getOutputImageLimitForSettings, normalizeParamsForSettings } from '../lib/paramCompatibility'
 import { applySizeSelectionByApiKey } from '../lib/apiKeyMode'
 import { formatPromptForImageGeneration } from '../lib/promptFormatter'
-import { CUSTOM_API_KEY_LABEL, LIMITED_FREE_API_KEY_LABEL } from '../lib/apiKeyMode'
+import { CUSTOM_API_KEY_LABEL, LIMITED_FREE_API_KEY_LABEL, isLimitedFreeApiKey } from '../lib/apiKeyMode'
 import { getAtImageQuery, getImageMentionLabel, getPromptIndexFromVisibleIndex, getPromptMentionParts, getSelectedImageMentionLabel, getSelectedTextMentionLabel, imageMentionMatches, insertImageMentionAtVisibleRange, insertTextMentionAtVisibleRange, isCursorInSelectedImageMention, stripImageMentionMarkers } from '../lib/promptImageMentions'
 import { normalizeImageSize } from '../lib/size'
 import { createMaskPreviewDataUrl } from '../lib/canvasImage'
@@ -372,8 +372,10 @@ function BatchActionButton({
   )
 }
 
-/** API 支持的最大参考图数量 */
-const API_MAX_IMAGES = 16
+/** 自定义 key 下前端允许的最大参考图数量；真实限制以接口返回为准 */
+const API_DEFAULT_MAX_IMAGES = 16
+/** limited-free 后端按「输入参考图 + 输出图」合计计入每日额度 */
+const LIMITED_FREE_DAILY_IMAGE_UNITS = 10
 
 function getFavoriteCollectionTasksForBatch(collectionId: string, tasks: TaskRecord[]) {
   const favoriteTasks = tasks.filter((task) => task.isFavorite)
@@ -796,6 +798,9 @@ export default function InputBar() {
   const isFalTextToImage = isFalProvider && inputImages.length === 0
   const nDraftValue = Number(nInput)
   const effectiveNValue = Number.isNaN(nDraftValue) ? params.n : nDraftValue
+  const maxReferenceImages = isLimitedFreeApiKey(activeProfile.apiKey)
+    ? Math.max(0, LIMITED_FREE_DAILY_IMAGE_UNITS - Math.max(1, effectiveNValue || DEFAULT_PARAMS.n))
+    : API_DEFAULT_MAX_IMAGES
   const streamConcurrentByN = isBuiltInOpenAICompatibleProvider(activeProfile.provider) && activeProfile.streamImages === true && !agentAutoImageCount && effectiveNValue > 1
   const nLimitHintText = agentAutoImageCount
     ? 'Agent 模式下数量由模型根据提示词自动决定'
@@ -820,8 +825,8 @@ export default function InputBar() {
         { label: 'medium', value: 'medium' },
         { label: 'high', value: 'high' },
       ]
-  const atImageLimit = inputImages.length >= API_MAX_IMAGES
-  const uploadImageTooltipText = atImageLimit ? `参考图数量已达上限（${API_MAX_IMAGES} 张），无法继续添加` : '上传图片'
+  const atImageLimit = inputImages.length >= maxReferenceImages
+  const uploadImageTooltipText = atImageLimit ? `参考图数量已达上限（${maxReferenceImages} 张），无法继续添加` : '上传图片'
   const compressionHint = useHintTooltip({ enabled: () => compressionDisabled })
   const moderationHint = useHintTooltip({ enabled: () => moderationDisabled })
   const sizeHint = useHintTooltip({ enabled: () => isFalTextToImage })
@@ -1138,15 +1143,15 @@ export default function InputBar() {
   const handleFiles = async (files: FileList | File[]) => {
     try {
       const currentCount = useStore.getState().inputImages.length
-      if (currentCount >= API_MAX_IMAGES) {
+      if (currentCount >= maxReferenceImages) {
         useStore.getState().showToast(
-          `参考图数量已达上限（${API_MAX_IMAGES} 张），无法继续添加`,
+          `参考图数量已达上限（${maxReferenceImages} 张），无法继续添加`,
           'error',
         )
         return
       }
 
-      const remaining = API_MAX_IMAGES - currentCount
+      const remaining = maxReferenceImages - currentCount
       const accepted = Array.from(files).filter((f) => f.type.startsWith('image/'))
       const toAdd = accepted.slice(0, remaining)
       const discarded = accepted.length - toAdd.length
@@ -1157,7 +1162,7 @@ export default function InputBar() {
 
       if (discarded > 0) {
         useStore.getState().showToast(
-          `已达上限 ${API_MAX_IMAGES} 张，${discarded} 张图片被丢弃`,
+          `已达上限 ${maxReferenceImages} 张，${discarded} 张图片被丢弃`,
           'error',
         )
       }
@@ -2138,7 +2143,7 @@ export default function InputBar() {
             <div className="text-center">
               {atImageLimit ? (
                 <>
-                  <p className="text-lg font-semibold text-red-500">已达上限 {API_MAX_IMAGES} 张</p>
+                  <p className="text-lg font-semibold text-red-500">已达上限 {maxReferenceImages} 张</p>
                   <p className="text-sm text-gray-400 mt-1">请先移除部分参考图后再添加</p>
                 </>
               ) : (

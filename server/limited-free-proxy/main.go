@@ -74,6 +74,7 @@ type usageRecord struct {
 
 type usageSnapshot struct {
 	Day         string `json:"day"`
+	Channel     string `json:"channel"`
 	Limit       int    `json:"limit"`
 	Used        int    `json:"used"`
 	Remaining   int    `json:"remaining"`
@@ -93,8 +94,10 @@ type freeUsageLimiter struct {
 }
 
 type usageCost struct {
-	Total int
-	FourK int
+	Total   int
+	Output  int
+	FourK   int
+	Channel string
 }
 
 func main() {
@@ -317,7 +320,7 @@ func newProxyHandler(cfg config) http.Handler {
 					})
 					return
 				}
-				if cost.Total > maxImagesPerRequest {
+				if cost.Output > maxImagesPerRequest {
 					w.Header().Set("X-Imagination-Space-Free-Max-Per-Request", strconv.Itoa(maxImagesPerRequest))
 					writeJSON(w, http.StatusBadRequest, map[string]any{
 						"error": map[string]any{
@@ -325,7 +328,7 @@ func newProxyHandler(cfg config) http.Handler {
 							"type":      "invalid_request_error",
 							"code":      "free_request_image_limit",
 							"limit":     maxImagesPerRequest,
-							"requested": cost.Total,
+							"requested": cost.Output,
 						},
 					})
 					return
@@ -650,14 +653,18 @@ func (l *freeUsageLimiter) Reserve(r *http.Request, cost usageCost) allowResult 
 	if cost.Total < 1 {
 		cost.Total = 1
 	}
+	if cost.Output < 1 {
+		cost.Output = 1
+	}
 	if cost.FourK < 0 {
 		cost.FourK = 0
 	}
 	if cost.FourK > cost.Total {
 		cost.FourK = cost.Total
 	}
+	cost.Channel = normalizeImageQuotaChannel(cost.Channel)
 	today := l.now().In(time.Local).Format("2006-01-02")
-	key := l.deviceKey(r, today)
+	key := l.deviceKey(r, today, cost.Channel)
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -695,7 +702,8 @@ func (l *freeUsageLimiter) Reserve(r *http.Request, cost usageCost) allowResult 
 
 func (l *freeUsageLimiter) Snapshot(r *http.Request) usageSnapshot {
 	today := l.now().In(time.Local).Format("2006-01-02")
-	key := l.deviceKey(r, today)
+	channel := quotaChannelFromRequest(r)
+	key := l.deviceKey(r, today, channel)
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -706,6 +714,7 @@ func (l *freeUsageLimiter) Snapshot(r *http.Request) usageSnapshot {
 	}
 	return usageSnapshot{
 		Day:         today,
+		Channel:     channel,
 		Limit:       l.dailyMax,
 		Used:        record.Count,
 		Remaining:   maxInt(0, l.dailyMax-record.Count),
@@ -739,10 +748,11 @@ func (r *quotaReservation) Rollback() {
 	})
 }
 
-func (l *freeUsageLimiter) deviceKey(r *http.Request, today string) string {
+func (l *freeUsageLimiter) deviceKey(r *http.Request, today string, channel string) string {
 	parts := []string{
-		"v1",
+		"v2",
 		today,
+		normalizeImageQuotaChannel(channel),
 		l.salt,
 		clientIP(r),
 		strings.TrimSpace(r.UserAgent()),
@@ -821,11 +831,12 @@ func readLimitedFreeRouteCost(r *http.Request) (usageCost, []byte, error) {
 		return parseMultipartImageCost(body, contentType), body, nil
 	}
 	if contentType != "" && !strings.Contains(contentType, "json") {
-		return usageCost{Total: 1}, body, nil
+		return usageCost{Total: 1, Output: 1, Channel: defaultImageQuotaChannel}, body, nil
 	}
 	var payload struct {
-		N    any    `json:"n"`
-		Size string `json:"size"`
+		Model string `json:"model"`
+		N     any    `json:"n"`
+		Size  string `json:"size"`
 	}
 	if len(strings.TrimSpace(string(body))) > 0 {
 		if err := json.Unmarshal(body, &payload); err != nil {
@@ -837,35 +848,47 @@ func readLimitedFreeRouteCost(r *http.Request) (usageCost, []byte, error) {
 	if is4KSize(payload.Size) {
 		fourK = total
 	}
-	return usageCost{Total: total, FourK: fourK}, body, nil
+	return usageCost{Total: total, Output: total, FourK: fourK, Channel: imageQuotaChannelFromModel(payload.Model)}, body, nil
 }
 
 func parseMultipartImageCost(body []byte, contentType string) usageCost {
 	_, params, err := mime.ParseMediaType(contentType)
 	if err != nil {
-		return usageCost{Total: 1}
+		return usageCost{Total: 1, Output: 1, Channel: defaultImageQuotaChannel}
 	}
 	boundary := strings.TrimSpace(params["boundary"])
 	if boundary == "" {
-		return usageCost{Total: 1}
+		return usageCost{Total: 1, Output: 1, Channel: defaultImageQuotaChannel}
 	}
 	reader := multipart.NewReader(bytes.NewReader(body), boundary)
-	total := 1
+	output := 1
+	inputImages := 0
 	size := ""
+	model := ""
 	for {
 		part, err := reader.NextPart()
 		if errors.Is(err, io.EOF) {
+			total := inputImages + output
+			if total < 1 {
+				total = 1
+			}
 			fourK := 0
 			if is4KSize(size) {
 				fourK = total
 			}
-			return usageCost{Total: total, FourK: fourK}
+			return usageCost{Total: total, Output: output, FourK: fourK, Channel: imageQuotaChannelFromModel(model)}
 		}
 		if err != nil {
-			return usageCost{Total: 1}
+			return usageCost{Total: 1, Output: 1, Channel: defaultImageQuotaChannel}
 		}
 		name := part.FormName()
-		if name != "n" && name != "size" {
+		if isMultipartImageField(name) {
+			inputImages++
+			_, _ = io.Copy(io.Discard, part)
+			_ = part.Close()
+			continue
+		}
+		if name != "n" && name != "size" && name != "model" {
 			_, _ = io.Copy(io.Discard, part)
 			_ = part.Close()
 			continue
@@ -873,14 +896,48 @@ func parseMultipartImageCost(body []byte, contentType string) usageCost {
 		data, err := io.ReadAll(io.LimitReader(part, 64))
 		_ = part.Close()
 		if err != nil {
-			return usageCost{Total: 1}
+			return usageCost{Total: 1, Output: 1, Channel: defaultImageQuotaChannel}
 		}
 		if name == "n" {
-			total = parseImageCount(string(data))
+			output = parseImageCount(string(data))
+			continue
+		}
+		if name == "model" {
+			model = string(data)
 			continue
 		}
 		size = string(data)
 	}
+}
+
+const defaultImageQuotaChannel = "gpt"
+
+func quotaChannelFromRequest(r *http.Request) string {
+	if r == nil {
+		return defaultImageQuotaChannel
+	}
+	return imageQuotaChannelFromModel(r.URL.Query().Get("model"))
+}
+
+func imageQuotaChannelFromModel(model string) string {
+	model = strings.ToLower(strings.TrimSpace(model))
+	if strings.HasPrefix(model, "grok-") || strings.Contains(model, "grok") {
+		return "grok"
+	}
+	return defaultImageQuotaChannel
+}
+
+func normalizeImageQuotaChannel(channel string) string {
+	channel = strings.ToLower(strings.TrimSpace(channel))
+	if channel == "grok" {
+		return "grok"
+	}
+	return defaultImageQuotaChannel
+}
+
+func isMultipartImageField(name string) bool {
+	name = strings.TrimSpace(strings.ToLower(name))
+	return name == "image" || name == "image[]" || name == "images" || name == "images[]"
 }
 
 func is4KSize(raw string) bool {

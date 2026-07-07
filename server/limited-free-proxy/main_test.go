@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -568,6 +569,83 @@ func TestLimitedFreeMultipartEditCountsNAgainstDailyLimit(t *testing.T) {
 	}
 }
 
+func TestLimitedFreeMultipartEditCountsInputImagesAndOutputTogether(t *testing.T) {
+	upstreamHits := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits++
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"b64_json": "ok"}}})
+	}))
+	defer upstream.Close()
+
+	upstreamURL, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := newProxyHandler(config{
+		UpstreamBase:          upstreamURL,
+		LimitedFreeKey:        "real-free-key",
+		LimitedFreeDailyMax:   4,
+		LimitedFreeDaily4KMax: 5,
+		RateLimitSalt:         "test-salt",
+		RateLimitStorePath:    filepath.Join(t.TempDir(), "usage.json"),
+	})
+
+	firstResp := httptest.NewRecorder()
+	handler.ServeHTTP(firstResp, limitedFreeMultipartEditRequestWithImages(t, "2", "gpt-image-2", 2))
+	if firstResp.Code != http.StatusOK {
+		t.Fatalf("first edit status=%d body=%s", firstResp.Code, firstResp.Body.String())
+	}
+
+	secondResp := httptest.NewRecorder()
+	handler.ServeHTTP(secondResp, limitedFreeJSONRequest(t, `{"model":"gpt-image-2","n":1}`))
+	if secondResp.Code != http.StatusTooManyRequests {
+		t.Fatalf("second request should overflow after 2 input + 2 output cost, got %d body=%s", secondResp.Code, secondResp.Body.String())
+	}
+	if upstreamHits != 1 {
+		t.Fatalf("overflow request should not reach upstream, upstreamHits=%d", upstreamHits)
+	}
+}
+
+func TestLimitedFreeGrokAndGPTUseSeparateDailyQuotaPools(t *testing.T) {
+	upstreamHits := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits++
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"b64_json": "ok"}}})
+	}))
+	defer upstream.Close()
+	upstreamURL, _ := url.Parse(upstream.URL)
+
+	handler := newProxyHandler(config{
+		UpstreamBase:          upstreamURL,
+		LimitedFreeKey:        "test-free-key",
+		LimitedFreeDailyMax:   2,
+		LimitedFreeDaily4KMax: 5,
+		RateLimitSalt:         "test-salt",
+		RateLimitStorePath:    filepath.Join(t.TempDir(), "usage.json"),
+	})
+
+	gptResp := httptest.NewRecorder()
+	handler.ServeHTTP(gptResp, limitedFreeJSONRequest(t, `{"model":"gpt-image-2","n":2}`))
+	if gptResp.Code != http.StatusOK {
+		t.Fatalf("gpt seed status=%d body=%s", gptResp.Code, gptResp.Body.String())
+	}
+
+	gptOverflow := httptest.NewRecorder()
+	handler.ServeHTTP(gptOverflow, limitedFreeJSONRequest(t, `{"model":"gpt-image-2","n":1}`))
+	if gptOverflow.Code != http.StatusTooManyRequests {
+		t.Fatalf("gpt overflow status=%d body=%s", gptOverflow.Code, gptOverflow.Body.String())
+	}
+
+	grokResp := httptest.NewRecorder()
+	handler.ServeHTTP(grokResp, limitedFreeJSONRequest(t, `{"model":"grok-imagine-1.0","n":2}`))
+	if grokResp.Code != http.StatusOK {
+		t.Fatalf("grok should have separate quota pool, status=%d body=%s", grokResp.Code, grokResp.Body.String())
+	}
+	if upstreamHits != 2 {
+		t.Fatalf("expected gpt + grok upstream hits only, got %d", upstreamHits)
+	}
+}
+
 func TestLimitedFree4KGenerationDoesNotReachUpstreamOrConsumeQuota(t *testing.T) {
 	upstreamHits := 0
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -690,10 +768,18 @@ func limitedFreeMultipartEditRequest(t *testing.T, n string) *http.Request {
 }
 
 func limitedFreeMultipartEditRequestWithSize(t *testing.T, n string, size string) *http.Request {
+	return limitedFreeMultipartEditRequestWithModelSizeImages(t, n, "gpt-image-2", size, 1)
+}
+
+func limitedFreeMultipartEditRequestWithImages(t *testing.T, n string, model string, imageCount int) *http.Request {
+	return limitedFreeMultipartEditRequestWithModelSizeImages(t, n, model, "", imageCount)
+}
+
+func limitedFreeMultipartEditRequestWithModelSizeImages(t *testing.T, n string, model string, size string, imageCount int) *http.Request {
 	t.Helper()
 	buf := &bytes.Buffer{}
 	writer := multipart.NewWriter(buf)
-	if err := writer.WriteField("model", "gpt-image-2"); err != nil {
+	if err := writer.WriteField("model", model); err != nil {
 		t.Fatal(err)
 	}
 	if err := writer.WriteField("prompt", "把猫改成橘色"); err != nil {
@@ -707,12 +793,17 @@ func limitedFreeMultipartEditRequestWithSize(t *testing.T, n string, size string
 			t.Fatal(err)
 		}
 	}
-	part, err := writer.CreateFormFile("image", "original.png")
-	if err != nil {
-		t.Fatal(err)
+	if imageCount < 1 {
+		imageCount = 1
 	}
-	if _, err := part.Write([]byte("fake-png")); err != nil {
-		t.Fatal(err)
+	for i := 0; i < imageCount; i++ {
+		part, err := writer.CreateFormFile("image[]", fmt.Sprintf("original-%d.png", i+1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := part.Write([]byte("fake-png")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
