@@ -663,6 +663,10 @@ export async function callOpenAICompatibleImageApi(opts: CallApiOptions, profile
     return callCustomHttpImageApi(opts, profile, customProvider)
   }
 
+  if (profile.apiMode === 'responses') {
+    return callResponsesImageApi(opts, profile)
+  }
+
   return callImagesApi(opts, { ...profile, apiMode: 'images', responseFormatB64Json: false })
 }
 
