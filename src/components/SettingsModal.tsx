@@ -1736,7 +1736,7 @@ export default function SettingsModal() {
               {/* 5. API Key */}
               <div className="block">
                 <span className="mb-1.5 block text-sm text-gray-600 dark:text-gray-300">
-                  使用方式 <span className="text-xs font-normal text-gray-400 dark:text-gray-500">（{LIMITED_FREE_API_KEY_LABEL}：GPT 和 Grok 通道分别每天最多 10 张，参考图+生成图合计；每次最多生成 2 张，当前只开放 1K/2K；你也可以随时切到 {CUSTOM_API_KEY_LABEL}）</span>
+                  使用方式 <span className="text-xs font-normal text-gray-400 dark:text-gray-500">（{LIMITED_FREE_API_KEY_LABEL}：每天合计最多 15 张，Grok 10 张、GPT 5 张；参考图+生成图合计；每次最多生成 2 张，当前只开放 1K/2K；你也可以随时切到 {CUSTOM_API_KEY_LABEL}）</span>
                 </span>
                 {canUseLimitedFreeKey && (
                   <div className="mb-2">
@@ -1744,7 +1744,7 @@ export default function SettingsModal() {
                       value={apiKeySource}
                       onChange={handleApiKeySourceChange}
                       options={[
-                        { label: `${LIMITED_FREE_API_KEY_LABEL}（默认，GPT 和 Grok 通道分别每天最多 10 张，参考图+生成图合计；每次最多生成 2 张，当前只开放 1K/2K）`, value: 'limited-free' },
+                        { label: `${LIMITED_FREE_API_KEY_LABEL}（默认，每天合计最多 15 张：Grok 10 张、GPT 5 张；参考图+生成图合计；每次最多生成 2 张，当前只开放 1K/2K）`, value: 'limited-free' },
                         { label: CUSTOM_API_KEY_LABEL, value: 'custom' },
                       ]}
                     />
@@ -1752,7 +1752,7 @@ export default function SettingsModal() {
                 )}
                 {apiKeySource === 'limited-free' ? (
                   <div className="rounded-xl border border-blue-200/70 bg-blue-50/80 px-3 py-2.5 text-xs leading-5 text-blue-700 dark:border-blue-500/20 dark:bg-blue-500/10 dark:text-blue-200">
-                    现在就是{LIMITED_FREE_API_KEY_LABEL}：GPT 和 Grok 通道分别每天最多 10 张，参考图+生成图合计；每次最多生成 2 张，当前只开放 1K/2K，直接用就行。请求会通过站内代理转发，页面不会展示真实 key。要改成你自己的 API Key、Base URL 或其他平台，再切到「{CUSTOM_API_KEY_LABEL}」即可。
+                    现在就是{LIMITED_FREE_API_KEY_LABEL}：每天合计最多 15 张，Grok 10 张、GPT 5 张；参考图+生成图合计；每次最多生成 2 张，当前只开放 1K/2K，直接用就行。请求会通过站内代理转发，页面不会展示真实 key。要改成你自己的 API Key、Base URL 或其他平台，再切到「{CUSTOM_API_KEY_LABEL}」即可。
                   </div>
                 ) : (
                   <div className="relative">
@@ -1811,11 +1811,14 @@ export default function SettingsModal() {
                   onChange={(e) => updateActiveProfile({ model: e.target.value })}
                   onBlur={(e) => commitActiveProfilePatch({ model: e.target.value })}
                   type="text"
+                  disabled={apiKeySource === 'limited-free'}
                   placeholder={activeProfile.provider === 'fal' ? DEFAULT_FAL_MODEL : getDefaultModelForMode(activeProfile.apiMode ?? DEFAULT_SETTINGS.apiMode)}
-                  className="w-full rounded-xl border border-gray-200/70 bg-white/60 px-3 py-2.5 text-sm text-gray-700 outline-none transition focus:border-blue-300 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-gray-200 dark:focus:border-blue-500/50"
+                  className="w-full rounded-xl border border-gray-200/70 bg-white/60 px-3 py-2.5 text-sm text-gray-700 outline-none transition focus:border-blue-300 disabled:cursor-not-allowed disabled:opacity-60 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-gray-200 dark:focus:border-blue-500/50"
                 />
                 <div data-selectable-text className="mt-1.5 text-xs text-gray-500 dark:text-gray-500">
-                  {activeProfile.provider === 'fal' ? (
+                  {apiKeySource === 'limited-free' ? (
+                    <>限时免费模式固定使用 <code className="rounded bg-gray-100 px-1 py-0.5 dark:bg-white/[0.06]">{DEFAULT_IMAGES_MODEL}</code>；仅当 Grok 临时故障且请求参数已验证时，系统才会自动回退 GPT。</>
+                  ) : activeProfile.provider === 'fal' ? (
                     <>当前适配 <code className="rounded bg-gray-100 px-1 py-0.5 dark:bg-white/[0.06]">{DEFAULT_FAL_MODEL}</code>。</>
                   ) : activeCustomProvider ? (
                     <>当前使用 <code className="rounded bg-gray-100 px-1 py-0.5 dark:bg-white/[0.06]">{activeCustomProvider.name}</code>。</>

@@ -331,10 +331,12 @@ function scheduleThumbnailBackfillTick() {
     void processNextThumbnailBackfill()
   }
 
-  if ('requestIdleCallback' in window) {
+  if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
     window.requestIdleCallback(run, { timeout: 2_000 })
+  } else if (typeof queueMicrotask === 'function') {
+    queueMicrotask(run)
   } else {
-    globalThis.setTimeout(run, 250)
+    globalThis.setTimeout(run, 0)
   }
 }
 

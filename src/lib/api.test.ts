@@ -574,6 +574,7 @@ describe('callImageApi', () => {
         headers: { 'Content-Type': 'application/json' },
       }))
       .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
 
     const result = await callImageApi({
       settings: {
@@ -785,7 +786,7 @@ describe('callImageApi', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it('uses the same-origin API proxy path when API proxy is locked', async () => {
+  it('keeps custom API key requests direct when API proxy is locked but profile proxy is disabled', async () => {
     vi.stubEnv('VITE_API_PROXY_AVAILABLE', 'true')
     vi.stubEnv('VITE_API_PROXY_LOCKED', 'true')
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
@@ -808,7 +809,7 @@ describe('callImageApi', () => {
     })
 
     expect(fetchMock).toHaveBeenCalledWith(
-      '/api-proxy/v1/images/generations',
+      'http://api.example.com/v1/images/generations',
       expect.objectContaining({ method: 'POST' }),
     )
   })
@@ -936,6 +937,8 @@ describe('callImageApi', () => {
       settings: {
         ...DEFAULT_SETTINGS,
         baseUrl: 'https://api.example.com/v1',
+        apiKey: 'test-key',
+        apiProxy: false,
         customProviders: [{
           id: 'custom-async',
           name: 'Custom Async',
@@ -970,6 +973,7 @@ describe('callImageApi', () => {
           apiKey: 'test-key',
           model: 'model',
           timeout: 60,
+          apiProxy: false,
         }],
         activeProfileId: 'profile-custom',
       },
@@ -1017,6 +1021,8 @@ describe('callImageApi', () => {
       settings: {
         ...DEFAULT_SETTINGS,
         baseUrl: 'https://api.example.com/v1',
+        apiKey: 'test-key',
+        apiProxy: false,
         customProviders: [{
           id: 'custom-async',
           name: 'Custom Async',
@@ -1049,6 +1055,7 @@ describe('callImageApi', () => {
           apiKey: 'test-key',
           model: 'model',
           timeout: 1,
+          apiProxy: false,
         }],
         activeProfileId: 'profile-custom',
         timeout: 1,

@@ -27,12 +27,12 @@ const DOCKER_DEPLOYMENT = readRuntimeEnv(import.meta.env.VITE_DOCKER_DEPLOYMENT)
 const DEFAULT_BASE_URL = isImportableConfigUrl(RAW_DEFAULT_API_URL)
   ? ''
   : RAW_DEFAULT_API_URL || ((DEFAULT_OPENAI_API_PROXY_LOCKED || DOCKER_DEPLOYMENT) && DEFAULT_OPENAI_API_PROXY ? '' : OPENAI_DEFAULT_BASE_URL)
-export const DEFAULT_IMAGES_MODEL = 'gpt-image-2'
+export const DEFAULT_IMAGES_MODEL = 'grok-image'
 export const DEFAULT_RESPONSES_MODEL = 'gpt-5.4'
 export const DEFAULT_FAL_BASE_URL = ''
 export const DEFAULT_FAL_MODEL = 'openai/gpt-image-2'
-export const GROK_IMAGE_MODEL = 'grok-imagine-1.0'
-export const GROK_IMAGE_EDIT_MODEL = 'grok-imagine-1.0-edit'
+export const GROK_IMAGE_MODEL = 'grok-image'
+export const GROK_IMAGE_EDIT_MODEL = 'grok-image-edit'
 export const GROK_IMAGE_SIZES = ['1024x1024', '1024x1792', '1280x720', '1792x1024', '720x1280'] as const
 export const DEFAULT_OPENAI_PROFILE_ID = 'default-openai'
 export const DEFAULT_API_TIMEOUT = 600
@@ -126,6 +126,10 @@ function normalizeStringArray(value: unknown, fallback: string[]): string[] {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function normalizeApiMode(value: unknown, fallback: ApiMode = 'images'): ApiMode {
+  return value === 'responses' || value === 'images' ? value : fallback
 }
 
 function normalizeRequestMethod(value: unknown, fallback: CustomProviderRequestMethod = 'POST'): CustomProviderRequestMethod {
@@ -340,9 +344,13 @@ function finalizeBuiltInOpenAICompatibleProfile<T extends ApiProfile>(profile: T
   const proxyNormalized = finalizeOpenAICompatibleApiProxy(profile)
   if (!isBuiltInOpenAICompatibleProvider(proxyNormalized.provider)) return proxyNormalized
 
+  const apiMode = normalizeApiMode(proxyNormalized.apiMode)
+  const shouldUseResponsesDefaultModel = apiMode === 'responses' && RESPONSES_IMAGE_MODEL_FALLBACKS.has(proxyNormalized.model)
+
   return {
     ...proxyNormalized,
-    apiMode: 'images',
+    apiMode,
+    model: shouldUseResponsesDefaultModel ? DEFAULT_RESPONSES_MODEL : proxyNormalized.model,
     responseFormatB64Json: false,
   }
 }
@@ -470,7 +478,7 @@ function normalizeProviderDraft(input: unknown, provider: ApiProvider, customPro
   const baseUrl = typeof input.baseUrl === 'string' ? input.baseUrl : undefined
   const model = typeof input.model === 'string' && input.model.trim() ? input.model : undefined
   const editModel = typeof input.editModel === 'string' && input.editModel.trim() ? input.editModel.trim() : undefined
-  const apiMode = 'images'
+  const apiMode = normalizeApiMode(input.apiMode, fallback.apiMode)
   const knownProvider = provider === 'fal' || provider === 'openai' || provider === 'sublb' || customProviderIds.has(provider)
   if (!knownProvider) return undefined
 
@@ -525,10 +533,12 @@ export function normalizeApiProfile(input: unknown, fallback?: Partial<ApiProfil
     apiKey: typeof record.apiKey === 'string' ? record.apiKey : defaults.apiKey,
     model: typeof record.model === 'string' && record.model.trim()
       ? (isLegacyFalProfile && record.model.trim() === DEFAULT_FAL_MODEL ? DEFAULT_IMAGES_MODEL : record.model)
-      : defaults.model,
+      : normalizeApiMode(record.apiMode, defaults.apiMode) === 'responses' && RESPONSES_IMAGE_MODEL_FALLBACKS.has(defaults.model)
+        ? DEFAULT_RESPONSES_MODEL
+        : defaults.model,
     editModel: typeof record.editModel === 'string' && record.editModel.trim() ? record.editModel.trim() : defaults.editModel,
     timeout: typeof record.timeout === 'number' && Number.isFinite(record.timeout) ? record.timeout : defaults.timeout,
-    apiMode: 'images',
+    apiMode: normalizeApiMode(record.apiMode, defaults.apiMode),
     codexCli: Boolean(record.codexCli),
     apiProxy: typeof record.apiProxy === 'boolean'
       ? (isLegacyFalProfile ? false : record.apiProxy)
@@ -550,8 +560,8 @@ function validateImportedProfileRecord(input: unknown) {
     throw new Error('JSON 包含 Markdown 链接，请粘贴纯文本')
   }
 
-  if (typeof input.apiMode === 'string' && input.apiMode !== 'images') {
-    throw new Error('apiMode 格式无效，仅支持 images')
+  if (typeof input.apiMode === 'string' && input.apiMode !== 'images' && input.apiMode !== 'responses') {
+    throw new Error('apiMode 格式无效，仅支持 images 或 responses')
   }
 }
 
@@ -559,12 +569,13 @@ export function normalizeSettings(input: Partial<AppSettings> | unknown): AppSet
   const record = input && typeof input === 'object' ? input as Record<string, unknown> : {}
   const customProviders = normalizeCustomProviderDefinitions(record.customProviders)
   const customProviderIds = new Set(customProviders.map((provider) => provider.id))
+  const legacyApiMode = normalizeApiMode(record.apiMode)
   const legacyProfile = finalizeBuiltInOpenAICompatibleProfile(createDefaultOpenAIProfile({
     baseUrl: typeof record.baseUrl === 'string' ? record.baseUrl : DEFAULT_BASE_URL,
     apiKey: typeof record.apiKey === 'string' ? record.apiKey : LIMITED_FREE_API_KEY_SENTINEL,
-    model: typeof record.model === 'string' && record.model.trim() ? record.model : DEFAULT_IMAGES_MODEL,
+    model: typeof record.model === 'string' && record.model.trim() ? record.model : legacyApiMode === 'responses' ? DEFAULT_RESPONSES_MODEL : DEFAULT_IMAGES_MODEL,
     timeout: typeof record.timeout === 'number' && Number.isFinite(record.timeout) ? record.timeout : DEFAULT_API_TIMEOUT,
-    apiMode: 'images',
+    apiMode: legacyApiMode,
     codexCli: Boolean(record.codexCli),
     apiProxy: typeof record.apiProxy === 'boolean' ? record.apiProxy : DEFAULT_OPENAI_API_PROXY,
     responseFormatB64Json: false,
@@ -688,14 +699,16 @@ export function getActiveApiProfile(settings: Partial<AppSettings> | unknown): A
   const normalized = normalizeSettings(settings)
   const profile = normalized.profiles.find((p) => p.id === normalized.activeProfileId) ?? normalized.profiles[0] ?? createDefaultOpenAIProfile()
 
+  const activeApiMode = normalizeApiMode(record.apiMode, profile.apiMode)
+
   return finalizeBuiltInOpenAICompatibleProfile({
     ...profile,
     baseUrl: typeof record.baseUrl === 'string' ? record.baseUrl : profile.baseUrl,
     apiKey: typeof record.apiKey === 'string' ? record.apiKey : profile.apiKey,
-    model: typeof record.model === 'string' && record.model.trim() ? record.model : profile.model,
+    model: typeof record.model === 'string' && record.model.trim() ? record.model : activeApiMode === 'responses' && RESPONSES_IMAGE_MODEL_FALLBACKS.has(profile.model) ? DEFAULT_RESPONSES_MODEL : profile.model,
     editModel: typeof record.editModel === 'string' && record.editModel.trim() ? record.editModel.trim() : profile.editModel,
     timeout: typeof record.timeout === 'number' && Number.isFinite(record.timeout) ? record.timeout : profile.timeout,
-    apiMode: 'images',
+    apiMode: activeApiMode,
     codexCli: typeof record.codexCli === 'boolean' ? record.codexCli : profile.codexCli,
     apiProxy: typeof record.apiProxy === 'boolean' ? record.apiProxy : profile.apiProxy,
     streamImages: typeof record.streamImages === 'boolean' ? record.streamImages : profile.streamImages,

@@ -23,6 +23,215 @@ func useFastImageRetryBackoff(t *testing.T) {
 	})
 }
 
+func TestLoadConfigDefaultsToGrokUpstream(t *testing.T) {
+	t.Setenv("UPSTREAM_BASE_URL", "")
+	t.Setenv("IMAGINATION_SPACE_LIMITED_FREE_DAILY_MAX", "")
+	t.Setenv("IMAGINATION_SPACE_LIMITED_FREE_GROK_DAILY_MAX", "")
+
+	cfg, err := loadConfig()
+	if err != nil {
+		t.Fatalf("loadConfig() error = %v", err)
+	}
+	if got := cfg.UpstreamBase.String(); got != "https://grok.tap365.org" {
+		t.Fatalf("default upstream = %q, want %q", got, "https://grok.tap365.org")
+	}
+	if cfg.LimitedFreeDailyMax != 5 {
+		t.Fatalf("default GPT daily max = %d, want 5", cfg.LimitedFreeDailyMax)
+	}
+	if cfg.LimitedFreeGrokDailyMax != 10 {
+		t.Fatalf("default Grok daily max = %d, want 10", cfg.LimitedFreeGrokDailyMax)
+	}
+}
+
+func TestLimitedFreeUsesIndependentGPTAndGrokDailyLimits(t *testing.T) {
+	limiter := &freeUsageLimiter{
+		records:      map[string]usageRecord{},
+		dailyMax:     5,
+		grokDailyMax: 10,
+		daily4KMax:   5,
+		salt:         "test-salt",
+		storePath:    filepath.Join(t.TempDir(), "usage.json"),
+		now:          func() time.Time { return time.Date(2026, 7, 10, 13, 0, 0, 0, time.Local) },
+	}
+	req := limitedFreeJSONRequest(t, `{}`)
+
+	for i := 0; i < 5; i++ {
+		if !limiter.Reserve(req, usageCost{Total: 1, Channel: "gpt"}).Allowed {
+			t.Fatalf("GPT image %d should be allowed", i+1)
+		}
+	}
+	if limiter.Reserve(req, usageCost{Total: 1, Channel: "gpt"}).Allowed {
+		t.Fatal("GPT image 6 should be rejected")
+	}
+
+	for i := 0; i < 10; i++ {
+		if !limiter.Reserve(req, usageCost{Total: 1, Channel: "grok"}).Allowed {
+			t.Fatalf("Grok image %d should be allowed independently", i+1)
+		}
+	}
+	if limiter.Reserve(req, usageCost{Total: 1, Channel: "grok"}).Allowed {
+		t.Fatal("Grok image 11 should be rejected")
+	}
+}
+
+func TestNewGrokImageModelsUseGrokQuotaChannel(t *testing.T) {
+	for _, model := range []string{"grok-image", "grok-image-edit"} {
+		if got := imageQuotaChannelFromModel(model); got != "grok" {
+			t.Fatalf("model %q channel = %q, want grok", model, got)
+		}
+	}
+}
+
+func TestLimitedFreeGrokImageFallsBackToGPTWithRewrittenModel(t *testing.T) {
+	useFastImageRetryBackoff(t)
+	primaryHits := 0
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		primaryHits++
+		if got := r.Header.Get("Authorization"); got != "Bearer grok-free-key" {
+			t.Errorf("primary authorization = %q", got)
+		}
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"error": map[string]any{"message": "grok unavailable"},
+		})
+	}))
+	defer primary.Close()
+	primaryURL, _ := url.Parse(primary.URL)
+
+	fallbackHits := 0
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fallbackHits++
+		if got := r.Header.Get("Authorization"); got != "Bearer gpt-fallback-key" {
+			t.Errorf("fallback authorization = %q", got)
+		}
+		if got := r.Header.Get("X-Imagination-Space-Fallback"); got != "gpt" {
+			t.Errorf("fallback marker = %q", got)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if got := body["model"]; got != "gpt-image-2" {
+			t.Fatalf("fallback model = %v, want gpt-image-2", got)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": []map[string]any{{"b64_json": "ZmFsbGJhY2stb2s="}},
+		})
+	}))
+	defer fallback.Close()
+	fallbackURL, _ := url.Parse(fallback.URL)
+
+	handler := newProxyHandler(config{
+		UpstreamBase:            primaryURL,
+		LimitedFreeKey:          "grok-free-key",
+		LimitedFreeDailyMax:     5,
+		LimitedFreeGrokDailyMax: 10,
+		LimitedFreeDaily4KMax:   5,
+		GPTFallbackBase:         fallbackURL,
+		GPTFallbackKey:          "gpt-fallback-key",
+		GPTFallbackModel:        "gpt-image-2",
+		RateLimitSalt:           "test-salt",
+		RateLimitStorePath:      filepath.Join(t.TempDir(), "usage.json"),
+	})
+
+	resp := httptest.NewRecorder()
+	handler.ServeHTTP(resp, limitedFreeJSONRequest(t, `{"model":"grok-image","n":1}`))
+	if resp.Code != http.StatusOK {
+		t.Fatalf("fallback response status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	if primaryHits != 5 {
+		t.Fatalf("primary attempts = %d, want 5", primaryHits)
+	}
+	if fallbackHits != 1 {
+		t.Fatalf("fallback attempts = %d, want 1", fallbackHits)
+	}
+}
+
+func TestLimitedFreeGrokFallbackConsumesGPTQuotaInsteadOfGrokQuota(t *testing.T) {
+	useFastImageRetryBackoff(t)
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"error": map[string]any{"message": "grok unavailable"},
+		})
+	}))
+	defer primary.Close()
+	primaryURL, _ := url.Parse(primary.URL)
+
+	fallbackHits := 0
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fallbackHits++
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": []map[string]any{{"b64_json": "ZmFsbGJhY2stb2s="}},
+		})
+	}))
+	defer fallback.Close()
+	fallbackURL, _ := url.Parse(fallback.URL)
+
+	handler := newProxyHandler(config{
+		UpstreamBase:            primaryURL,
+		LimitedFreeKey:          "grok-free-key",
+		LimitedFreeDailyMax:     1,
+		LimitedFreeGrokDailyMax: 10,
+		LimitedFreeDaily4KMax:   5,
+		GPTFallbackBase:         fallbackURL,
+		GPTFallbackKey:          "gpt-fallback-key",
+		GPTFallbackModel:        "gpt-image-2",
+		RateLimitSalt:           "test-salt",
+		RateLimitStorePath:      filepath.Join(t.TempDir(), "usage.json"),
+	})
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, limitedFreeJSONRequest(t, `{"model":"grok-image","n":1}`))
+		if attempt == 1 && resp.Code != http.StatusOK {
+			t.Fatalf("first fallback response status=%d body=%s", resp.Code, resp.Body.String())
+		}
+		if attempt == 2 && resp.Code != http.StatusTooManyRequests {
+			t.Fatalf("second fallback response status=%d body=%s, want 429", resp.Code, resp.Body.String())
+		}
+	}
+	if fallbackHits != 1 {
+		t.Fatalf("GPT quota exhaustion must stop before fallback generation, fallbackHits=%d", fallbackHits)
+	}
+}
+
+func TestLimitedFreeGrokDoesNotFallbackOnUnauthorized(t *testing.T) {
+	primaryHits := 0
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		primaryHits++
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": map[string]any{"message": "bad primary key"}})
+	}))
+	defer primary.Close()
+	primaryURL, _ := url.Parse(primary.URL)
+
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("401 must not invoke GPT fallback")
+	}))
+	defer fallback.Close()
+	fallbackURL, _ := url.Parse(fallback.URL)
+
+	handler := newProxyHandler(config{
+		UpstreamBase:            primaryURL,
+		LimitedFreeKey:          "grok-free-key",
+		LimitedFreeDailyMax:     5,
+		LimitedFreeGrokDailyMax: 10,
+		LimitedFreeDaily4KMax:   5,
+		GPTFallbackBase:         fallbackURL,
+		GPTFallbackKey:          "gpt-fallback-key",
+		GPTFallbackModel:        "gpt-image-2",
+		RateLimitSalt:           "test-salt",
+		RateLimitStorePath:      filepath.Join(t.TempDir(), "usage.json"),
+	})
+
+	resp := httptest.NewRecorder()
+	handler.ServeHTTP(resp, limitedFreeJSONRequest(t, `{"model":"grok-image","n":1}`))
+	if resp.Code != http.StatusUnauthorized {
+		t.Fatalf("401 response status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	if primaryHits != 1 {
+		t.Fatalf("primary hits=%d, want 1", primaryHits)
+	}
+}
+
 func TestLimitedFreeImageRequestRetriesUpToFiveTimesOn502(t *testing.T) {
 	useFastImageRetryBackoff(t)
 	upstreamHits := 0
@@ -284,7 +493,7 @@ func TestLimitedFreeDailyLimitCountsImagesNAndRejectsOverflow(t *testing.T) {
 	upstreamHits := 0
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upstreamHits++
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"b64_json": "ok"}}})
 	}))
 	defer upstream.Close()
 	upstreamURL, _ := url.Parse(upstream.URL)
@@ -467,7 +676,7 @@ func TestLimitedFreeQuotaEndpointReturnsUsageWithoutTouchingUpstream(t *testing.
 	upstreamHits := 0
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upstreamHits++
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"b64_json": "ok"}}})
 	}))
 	defer upstream.Close()
 
@@ -545,12 +754,13 @@ func TestLimitedFreeMultipartEditCountsNAgainstDailyLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	handler := newProxyHandler(config{
-		UpstreamBase:          upstreamURL,
-		LimitedFreeKey:        "real-free-key",
-		LimitedFreeDailyMax:   3,
-		LimitedFreeDaily4KMax: 5,
-		RateLimitSalt:         "test-salt",
-		RateLimitStorePath:    filepath.Join(t.TempDir(), "usage.json"),
+		UpstreamBase:            upstreamURL,
+		LimitedFreeKey:          "real-free-key",
+		LimitedFreeDailyMax:     3,
+		LimitedFreeGrokDailyMax: 3,
+		LimitedFreeDaily4KMax:   5,
+		RateLimitSalt:           "test-salt",
+		RateLimitStorePath:      filepath.Join(t.TempDir(), "usage.json"),
 	})
 
 	firstResp := httptest.NewRecorder()
@@ -582,22 +792,23 @@ func TestLimitedFreeMultipartEditCountsInputImagesAndOutputTogether(t *testing.T
 		t.Fatal(err)
 	}
 	handler := newProxyHandler(config{
-		UpstreamBase:          upstreamURL,
-		LimitedFreeKey:        "real-free-key",
-		LimitedFreeDailyMax:   4,
-		LimitedFreeDaily4KMax: 5,
-		RateLimitSalt:         "test-salt",
-		RateLimitStorePath:    filepath.Join(t.TempDir(), "usage.json"),
+		UpstreamBase:            upstreamURL,
+		LimitedFreeKey:          "real-free-key",
+		LimitedFreeDailyMax:     4,
+		LimitedFreeGrokDailyMax: 4,
+		LimitedFreeDaily4KMax:   5,
+		RateLimitSalt:           "test-salt",
+		RateLimitStorePath:      filepath.Join(t.TempDir(), "usage.json"),
 	})
 
 	firstResp := httptest.NewRecorder()
-	handler.ServeHTTP(firstResp, limitedFreeMultipartEditRequestWithImages(t, "2", "gpt-image-2", 2))
+	handler.ServeHTTP(firstResp, limitedFreeMultipartEditRequestWithImages(t, "2", "grok-image-edit", 2))
 	if firstResp.Code != http.StatusOK {
 		t.Fatalf("first edit status=%d body=%s", firstResp.Code, firstResp.Body.String())
 	}
 
 	secondResp := httptest.NewRecorder()
-	handler.ServeHTTP(secondResp, limitedFreeJSONRequest(t, `{"model":"gpt-image-2","n":1}`))
+	handler.ServeHTTP(secondResp, limitedFreeJSONRequest(t, `{"model":"grok-image","n":1}`))
 	if secondResp.Code != http.StatusTooManyRequests {
 		t.Fatalf("second request should overflow after 2 input + 2 output cost, got %d body=%s", secondResp.Code, secondResp.Body.String())
 	}
@@ -606,7 +817,7 @@ func TestLimitedFreeMultipartEditCountsInputImagesAndOutputTogether(t *testing.T
 	}
 }
 
-func TestLimitedFreeGrokAndGPTUseSeparateDailyQuotaPools(t *testing.T) {
+func TestLimitedFreeRejectsManualGPTModelSelection(t *testing.T) {
 	upstreamHits := 0
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upstreamHits++
@@ -616,33 +827,49 @@ func TestLimitedFreeGrokAndGPTUseSeparateDailyQuotaPools(t *testing.T) {
 	upstreamURL, _ := url.Parse(upstream.URL)
 
 	handler := newProxyHandler(config{
-		UpstreamBase:          upstreamURL,
-		LimitedFreeKey:        "test-free-key",
-		LimitedFreeDailyMax:   2,
-		LimitedFreeDaily4KMax: 5,
-		RateLimitSalt:         "test-salt",
-		RateLimitStorePath:    filepath.Join(t.TempDir(), "usage.json"),
+		UpstreamBase:            upstreamURL,
+		LimitedFreeKey:          "test-free-key",
+		LimitedFreeDailyMax:     2,
+		LimitedFreeGrokDailyMax: 10,
+		LimitedFreeDaily4KMax:   5,
+		RateLimitSalt:           "test-salt",
+		RateLimitStorePath:      filepath.Join(t.TempDir(), "usage.json"),
 	})
 
 	gptResp := httptest.NewRecorder()
-	handler.ServeHTTP(gptResp, limitedFreeJSONRequest(t, `{"model":"gpt-image-2","n":2}`))
-	if gptResp.Code != http.StatusOK {
-		t.Fatalf("gpt seed status=%d body=%s", gptResp.Code, gptResp.Body.String())
-	}
-
-	gptOverflow := httptest.NewRecorder()
-	handler.ServeHTTP(gptOverflow, limitedFreeJSONRequest(t, `{"model":"gpt-image-2","n":1}`))
-	if gptOverflow.Code != http.StatusTooManyRequests {
-		t.Fatalf("gpt overflow status=%d body=%s", gptOverflow.Code, gptOverflow.Body.String())
+	handler.ServeHTTP(gptResp, limitedFreeJSONRequest(t, `{"model":"gpt-image-2","n":1}`))
+	if gptResp.Code != http.StatusForbidden {
+		t.Fatalf("manual GPT selection status=%d body=%s", gptResp.Code, gptResp.Body.String())
 	}
 
 	grokResp := httptest.NewRecorder()
-	handler.ServeHTTP(grokResp, limitedFreeJSONRequest(t, `{"model":"grok-imagine-1.0","n":2}`))
+	handler.ServeHTTP(grokResp, limitedFreeJSONRequest(t, `{"model":"grok-image","n":1}`))
 	if grokResp.Code != http.StatusOK {
-		t.Fatalf("grok should have separate quota pool, status=%d body=%s", grokResp.Code, grokResp.Body.String())
+		t.Fatalf("Grok selection should remain available, status=%d body=%s", grokResp.Code, grokResp.Body.String())
 	}
-	if upstreamHits != 2 {
-		t.Fatalf("expected gpt + grok upstream hits only, got %d", upstreamHits)
+	if upstreamHits != 1 {
+		t.Fatalf("manual GPT must not reach upstream, upstreamHits=%d", upstreamHits)
+	}
+}
+
+func TestHasUsableImageResultRequiresUsableURLOrBase64(t *testing.T) {
+	headers := http.Header{"Content-Type": []string{"application/json"}}
+	for _, test := range []struct {
+		name string
+		body string
+		want bool
+	}{
+		{name: "valid URL", body: `{"data":[{"url":"https://images.example.test/result.png"}]}`, want: true},
+		{name: "valid base64", body: `{"data":[{"b64_json":"aW1hZ2U="}]}`, want: true},
+		{name: "empty item", body: `{"data":[{}]}`, want: false},
+		{name: "invalid URL", body: `{"data":[{"url":"javascript:alert(1)"}]}`, want: false},
+		{name: "invalid base64", body: `{"data":[{"b64_json":"not-base64!"}]}`, want: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := hasUsableImageResult(http.StatusOK, headers, []byte(test.body)); got != test.want {
+				t.Fatalf("hasUsableImageResult()=%t, want %t", got, test.want)
+			}
+		})
 	}
 }
 
@@ -768,7 +995,7 @@ func limitedFreeMultipartEditRequest(t *testing.T, n string) *http.Request {
 }
 
 func limitedFreeMultipartEditRequestWithSize(t *testing.T, n string, size string) *http.Request {
-	return limitedFreeMultipartEditRequestWithModelSizeImages(t, n, "gpt-image-2", size, 1)
+	return limitedFreeMultipartEditRequestWithModelSizeImages(t, n, "grok-image-edit", size, 1)
 }
 
 func limitedFreeMultipartEditRequestWithImages(t *testing.T, n string, model string, imageCount int) *http.Request {

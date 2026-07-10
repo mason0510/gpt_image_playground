@@ -374,8 +374,9 @@ function BatchActionButton({
 
 /** 自定义 key 下前端允许的最大参考图数量；真实限制以接口返回为准 */
 const API_DEFAULT_MAX_IMAGES = 16
-/** limited-free 后端按「输入参考图 + 输出图」合计计入每日额度 */
-const LIMITED_FREE_DAILY_IMAGE_UNITS = 10
+/** limited-free 后端按「输入参考图 + 输出图」合计计入各通道每日额度 */
+const LIMITED_FREE_GPT_DAILY_IMAGE_UNITS = 5
+const LIMITED_FREE_GROK_DAILY_IMAGE_UNITS = 10
 
 function getFavoriteCollectionTasksForBatch(collectionId: string, tasks: TaskRecord[]) {
   const favoriteTasks = tasks.filter((task) => task.isFavorite)
@@ -798,8 +799,11 @@ export default function InputBar() {
   const isFalTextToImage = isFalProvider && inputImages.length === 0
   const nDraftValue = Number(nInput)
   const effectiveNValue = Number.isNaN(nDraftValue) ? params.n : nDraftValue
+  const limitedFreeDailyImageUnits = activeProfile.model.toLowerCase().includes('grok')
+    ? LIMITED_FREE_GROK_DAILY_IMAGE_UNITS
+    : LIMITED_FREE_GPT_DAILY_IMAGE_UNITS
   const maxReferenceImages = isLimitedFreeApiKey(activeProfile.apiKey)
-    ? Math.max(0, LIMITED_FREE_DAILY_IMAGE_UNITS - Math.max(1, effectiveNValue || DEFAULT_PARAMS.n))
+    ? Math.max(0, limitedFreeDailyImageUnits - Math.max(1, effectiveNValue || DEFAULT_PARAMS.n))
     : API_DEFAULT_MAX_IMAGES
   const streamConcurrentByN = isBuiltInOpenAICompatibleProvider(activeProfile.provider) && activeProfile.streamImages === true && !agentAutoImageCount && effectiveNValue > 1
   const nLimitHintText = agentAutoImageCount

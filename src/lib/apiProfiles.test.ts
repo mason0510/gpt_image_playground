@@ -64,14 +64,14 @@ describe('validateApiProfile', () => {
     expect(DEFAULT_SETTINGS.profiles[0].apiKey).toBe(LIMITED_FREE_API_KEY_SENTINEL)
   })
 
-  it('forces built-in OpenAI-compatible profiles to use images mode', () => {
+  it('keeps explicit Responses mode for built-in OpenAI-compatible profiles', () => {
     const profile = createDefaultOpenAIProfile({
       apiMode: 'responses',
       apiKey: 'test-key',
       model: DEFAULT_RESPONSES_MODEL,
     })
 
-    expect(profile.apiMode).toBe('images')
+    expect(profile.apiMode).toBe('responses')
     expect(profile.model).toBe(DEFAULT_RESPONSES_MODEL)
   })
 })
@@ -120,7 +120,7 @@ describe('normalizeSettings api proxy migration', () => {
   })
 
   it.each(['gpt-4.1', 'gpt-4.1-mini', 'gpt-4.1-nano', 'gpt-4o-mini'])(
-    'forces built-in OpenAI-compatible profile %s back to images mode during normalization',
+    'keeps Responses mode and falls back unstable Responses model %s during normalization',
     (model) => {
       const settings = normalizeSettings({
         profiles: [
@@ -140,14 +140,14 @@ describe('normalizeSettings api proxy migration', () => {
         activeProfileId: 'sublb-1',
       })
 
-      expect(settings.profiles[0].apiMode).toBe('images')
-      expect(settings.profiles[0].model).toBe(model)
-      expect(settings.apiMode).toBe('images')
-      expect(settings.model).toBe(model)
+      expect(settings.profiles[0].apiMode).toBe('responses')
+      expect(settings.profiles[0].model).toBe(DEFAULT_RESPONSES_MODEL)
+      expect(settings.apiMode).toBe('responses')
+      expect(settings.model).toBe(DEFAULT_RESPONSES_MODEL)
     },
   )
 
-  it('keeps built-in OpenAI-compatible profiles in images mode after stale top-level legacy overrides are re-applied', () => {
+  it('keeps Responses mode and falls back stale top-level legacy models when overrides are re-applied', () => {
     const activeProfile = getActiveApiProfile({
       profiles: [
         {
@@ -168,8 +168,8 @@ describe('normalizeSettings api proxy migration', () => {
       apiMode: 'responses',
     })
 
-    expect(activeProfile.apiMode).toBe('images')
-    expect(activeProfile.model).toBe('gpt-4.1-mini')
+    expect(activeProfile.apiMode).toBe('responses')
+    expect(activeProfile.model).toBe(DEFAULT_RESPONSES_MODEL)
   })
 
   it('does not auto-enable same-origin proxy for custom providers', () => {
@@ -237,7 +237,7 @@ describe('mergeImportedSettings', () => {
       apiKey: 'imported-key',
       model: 'imported-model',
       timeout: 120,
-      apiMode: 'images',
+      apiMode: 'responses',
       codexCli: true,
       apiProxy: true,
     })
@@ -788,7 +788,7 @@ describe('custom providers', () => {
         createDefaultOpenAIProfile({
           id: 'grok-image',
           name: 'Grok Image',
-          baseUrl: 'https://sub-lb.tap365.org/v1',
+          baseUrl: 'https://grok.tap365.org/v1',
           apiKey: 'test-key',
           model: GROK_IMAGE_MODEL,
           editModel: GROK_IMAGE_EDIT_MODEL,

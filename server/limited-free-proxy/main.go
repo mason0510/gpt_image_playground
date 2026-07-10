@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"mime/multipart"
 	"net"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -28,7 +30,8 @@ const (
 	limitedFreeHeader             = "X-Imagination-Space-Key-Mode"
 	limitedFreeValue              = "limited-free"
 	deviceHeader                  = "X-Imagination-Space-Device-Fingerprint"
-	defaultDailyLimit             = 10
+	defaultDailyLimit             = 5
+	defaultGrokDailyLimit         = 10
 	defaultDaily4KLimit           = 5
 	maxImagesPerRequest           = 2
 	fourKPixelThreshold           = 6_000_000
@@ -49,15 +52,20 @@ var hopByHopHeaders = map[string]struct{}{
 }
 
 type config struct {
-	ListenAddr            string
-	UpstreamBase          *url.URL
-	LimitedFreeKey        string
-	LimitedFreeKeys       []string
-	LimitedFreeDailyMax   int
-	LimitedFreeDaily4KMax int
-	UpstreamTimeout       time.Duration
-	RateLimitSalt         string
-	RateLimitStorePath    string
+	ListenAddr              string
+	UpstreamBase            *url.URL
+	LimitedFreeKey          string
+	LimitedFreeKeys         []string
+	LimitedFreeDailyMax     int
+	LimitedFreeGrokDailyMax int
+	LimitedFreeDaily4KMax   int
+	UpstreamTimeout         time.Duration
+	GPTFallbackBase         *url.URL
+	GPTFallbackKey          string
+	GPTFallbackTimeout      time.Duration
+	GPTFallbackModel        string
+	RateLimitSalt           string
+	RateLimitStorePath      string
 }
 
 type limitedFreeKeyRing struct {
@@ -84,13 +92,14 @@ type usageSnapshot struct {
 }
 
 type freeUsageLimiter struct {
-	mu         sync.Mutex
-	records    map[string]usageRecord
-	dailyMax   int
-	daily4KMax int
-	salt       string
-	storePath  string
-	now        func() time.Time
+	mu           sync.Mutex
+	records      map[string]usageRecord
+	dailyMax     int
+	grokDailyMax int
+	daily4KMax   int
+	salt         string
+	storePath    string
+	now          func() time.Time
 }
 
 type usageCost struct {
@@ -98,6 +107,7 @@ type usageCost struct {
 	Output  int
 	FourK   int
 	Channel string
+	Model   string
 }
 
 func main() {
@@ -113,13 +123,16 @@ func main() {
 	}
 
 	log.Printf(
-		"imagination-space-api-proxy listening on %s upstream=%s upstream_timeout=%s limited_free_key_configured=%t limited_free_key_count=%d limited_free_daily_max=%d rate_limit_store_configured=%t",
+		"imagination-space-api-proxy listening on %s upstream=%s upstream_timeout=%s gpt_fallback_configured=%t gpt_fallback_timeout=%s limited_free_key_configured=%t limited_free_key_count=%d limited_free_gpt_daily_max=%d limited_free_grok_daily_max=%d rate_limit_store_configured=%t",
 		cfg.ListenAddr,
 		cfg.UpstreamBase.Redacted(),
 		normalizeUpstreamTimeout(cfg).String(),
+		cfg.GPTFallbackBase != nil && cfg.GPTFallbackKey != "",
+		normalizeGPTFallbackTimeout(cfg).String(),
 		limitedFreeKeyCount(cfg) > 0,
 		limitedFreeKeyCount(cfg),
 		cfg.LimitedFreeDailyMax,
+		cfg.LimitedFreeGrokDailyMax,
 		cfg.RateLimitStorePath != "",
 	)
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -135,7 +148,7 @@ func loadConfig() (config, error) {
 
 	upstreamRaw := strings.TrimSpace(os.Getenv("UPSTREAM_BASE_URL"))
 	if upstreamRaw == "" {
-		upstreamRaw = "https://sub-lb.tap365.org"
+		upstreamRaw = "https://grok.tap365.org"
 	}
 	upstream, err := url.Parse(upstreamRaw)
 	if err != nil || upstream.Scheme == "" || upstream.Host == "" {
@@ -150,6 +163,14 @@ func loadConfig() (config, error) {
 			return config{}, fmt.Errorf("IMAGINATION_SPACE_LIMITED_FREE_DAILY_MAX 必须是正整数")
 		}
 		dailyMax = parsed
+	}
+	grokDailyMax := defaultGrokDailyLimit
+	if raw := strings.TrimSpace(os.Getenv("IMAGINATION_SPACE_LIMITED_FREE_GROK_DAILY_MAX")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 {
+			return config{}, fmt.Errorf("IMAGINATION_SPACE_LIMITED_FREE_GROK_DAILY_MAX 必须是正整数")
+		}
+		grokDailyMax = parsed
 	}
 	daily4KMax := defaultDaily4KLimit
 	if raw := strings.TrimSpace(os.Getenv("IMAGINATION_SPACE_LIMITED_FREE_DAILY_4K_MAX")); raw != "" {
@@ -167,6 +188,22 @@ func loadConfig() (config, error) {
 		}
 		upstreamTimeout = time.Duration(parsed) * time.Second
 	}
+	gptFallbackBase, err := optionalConfigURL("IMAGINATION_SPACE_GPT_FALLBACK_BASE_URL")
+	if err != nil {
+		return config{}, err
+	}
+	gptFallbackTimeout := upstreamTimeout
+	if raw := strings.TrimSpace(os.Getenv("IMAGINATION_SPACE_GPT_FALLBACK_TIMEOUT_SECONDS")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 {
+			return config{}, fmt.Errorf("IMAGINATION_SPACE_GPT_FALLBACK_TIMEOUT_SECONDS 必须是正整数")
+		}
+		gptFallbackTimeout = time.Duration(parsed) * time.Second
+	}
+	gptFallbackModel := strings.TrimSpace(os.Getenv("IMAGINATION_SPACE_GPT_FALLBACK_MODEL"))
+	if gptFallbackModel == "" {
+		gptFallbackModel = "gpt-image-2"
+	}
 
 	limitedFreeKeys := parseLimitedFreeKeys(
 		os.Getenv("IMAGINATION_SPACE_LIMITED_FREE_API_KEY"),
@@ -179,16 +216,34 @@ func loadConfig() (config, error) {
 	}
 
 	return config{
-		ListenAddr:            listenAddr,
-		UpstreamBase:          upstream,
-		LimitedFreeKey:        limitedFreeKey,
-		LimitedFreeKeys:       limitedFreeKeys,
-		LimitedFreeDailyMax:   dailyMax,
-		LimitedFreeDaily4KMax: daily4KMax,
-		UpstreamTimeout:       upstreamTimeout,
-		RateLimitSalt:         strings.TrimSpace(os.Getenv("IMAGINATION_SPACE_RATE_LIMIT_SALT")),
-		RateLimitStorePath:    strings.TrimSpace(os.Getenv("IMAGINATION_SPACE_RATE_LIMIT_STORE_PATH")),
+		ListenAddr:              listenAddr,
+		UpstreamBase:            upstream,
+		LimitedFreeKey:          limitedFreeKey,
+		LimitedFreeKeys:         limitedFreeKeys,
+		LimitedFreeDailyMax:     dailyMax,
+		LimitedFreeGrokDailyMax: grokDailyMax,
+		LimitedFreeDaily4KMax:   daily4KMax,
+		UpstreamTimeout:         upstreamTimeout,
+		GPTFallbackBase:         gptFallbackBase,
+		GPTFallbackKey:          strings.TrimSpace(os.Getenv("IMAGINATION_SPACE_GPT_FALLBACK_API_KEY")),
+		GPTFallbackTimeout:      gptFallbackTimeout,
+		GPTFallbackModel:        gptFallbackModel,
+		RateLimitSalt:           strings.TrimSpace(os.Getenv("IMAGINATION_SPACE_RATE_LIMIT_SALT")),
+		RateLimitStorePath:      strings.TrimSpace(os.Getenv("IMAGINATION_SPACE_RATE_LIMIT_STORE_PATH")),
 	}, nil
+}
+
+func optionalConfigURL(envName string) (*url.URL, error) {
+	raw := strings.TrimSpace(os.Getenv(envName))
+	if raw == "" {
+		return nil, nil
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return nil, fmt.Errorf("%s 无效", envName)
+	}
+	parsed.Path = strings.TrimRight(parsed.Path, "/")
+	return parsed, nil
 }
 
 func normalizeUpstreamTimeout(cfg config) time.Duration {
@@ -196,6 +251,13 @@ func normalizeUpstreamTimeout(cfg config) time.Duration {
 		return cfg.UpstreamTimeout
 	}
 	return time.Duration(defaultUpstreamTimeoutSeconds) * time.Second
+}
+
+func normalizeGPTFallbackTimeout(cfg config) time.Duration {
+	if cfg.GPTFallbackTimeout > 0 {
+		return cfg.GPTFallbackTimeout
+	}
+	return normalizeUpstreamTimeout(cfg)
 }
 
 func parseLimitedFreeKeys(values ...string) []string {
@@ -260,6 +322,7 @@ func (r *limitedFreeKeyRing) KeysForRequest() []string {
 func newProxyHandler(cfg config) http.Handler {
 	upstreamTimeout := normalizeUpstreamTimeout(cfg)
 	client := &http.Client{Timeout: upstreamTimeout}
+	gptFallbackClient := &http.Client{Timeout: normalizeGPTFallbackTimeout(cfg)}
 	limiter := newFreeUsageLimiter(cfg)
 	keyRing := newLimitedFreeKeyRing(cfg)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -279,6 +342,7 @@ func newProxyHandler(cfg config) http.Handler {
 			return
 		}
 		var limitedFreeReservation *quotaReservation
+		var limitedFreeCost usageCost
 		limitedFreeChargeable := false
 		defer func() {
 			if limitedFreeReservation != nil && !limitedFreeChargeable {
@@ -310,6 +374,17 @@ func newProxyHandler(cfg config) http.Handler {
 				r.Body = io.NopCloser(bytes.NewReader(body))
 			}
 			if cost.Total > 0 {
+				limitedFreeCost = cost
+				if strings.TrimSpace(cost.Model) != "" && !isGrokImageModel(cost.Model) {
+					writeJSON(w, http.StatusForbidden, map[string]any{
+						"error": map[string]any{
+							"message": "限时免费模式固定使用 Grok 图片模型；GPT 仅会在 Grok 临时故障且请求参数已验证时自动回退，不能手动选择。",
+							"type":    "invalid_request_error",
+							"code":    "limited_free_direct_gpt_not_allowed",
+						},
+					})
+					return
+				}
 				if cost.FourK > 0 {
 					writeJSON(w, http.StatusBadRequest, map[string]any{
 						"error": map[string]any{
@@ -397,6 +472,45 @@ func newProxyHandler(cfg config) http.Handler {
 		}
 
 		resp, respBody, err := doUpstreamRequestWithRetry(client, outReq, limitedFreeAuthKeys)
+		if shouldUseGPTFallback(cfg, limitedFree, imageLog, r, resp, respBody, err) {
+			fallbackReq, fallbackErr := buildGPTFallbackRequest(outReq, cfg)
+			if fallbackErr != nil {
+				log.Printf("gpt_fallback_request_build_error method=%s path=%s err=%v", r.Method, sanitizePath(r.URL), fallbackErr)
+			} else {
+				if limitedFreeReservation != nil {
+					limitedFreeReservation.Rollback()
+					limitedFreeReservation = nil
+					limitedFreeCost.Channel = defaultImageQuotaChannel
+					gptResult := limiter.Reserve(r, limitedFreeCost)
+					if !gptResult.Allowed {
+						writeJSON(w, http.StatusTooManyRequests, map[string]any{
+							"error": map[string]any{
+								"message": "Grok 图片上游暂不可用，自动回退的 GPT 图片今日免费体验额度已用完。请明天再试，或切换为自己的 API Key。",
+								"type":    "rate_limit_exceeded",
+								"code":    "free_gpt_fallback_daily_limit",
+							},
+						})
+						return
+					}
+					limitedFreeReservation = gptResult.Reservation
+				}
+				log.Printf(
+					"gpt_fallback_start trace_id=%s method=%s path=%s primary_status=%d primary_error=%q fallback_model=%q",
+					clientTraceID(r),
+					r.Method,
+					sanitizePath(r.URL),
+					responseStatusCode(resp),
+					errorText(err),
+					cfg.GPTFallbackModel,
+				)
+				resp, respBody, err = doUpstreamRequestWithRetry(gptFallbackClient, fallbackReq, nil)
+				if err != nil {
+					log.Printf("gpt_fallback_error trace_id=%s method=%s path=%s err=%v", clientTraceID(r), r.Method, sanitizePath(r.URL), err)
+				} else {
+					log.Printf("gpt_fallback_result trace_id=%s method=%s path=%s status=%d", clientTraceID(r), r.Method, sanitizePath(r.URL), resp.StatusCode)
+				}
+			}
+		}
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(r.Context().Err(), context.Canceled) {
 				return
@@ -416,15 +530,15 @@ func newProxyHandler(cfg config) http.Handler {
 			writeProxyError(w, http.StatusBadGateway, "上游代理请求失败")
 			return
 		}
-		if resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices && len(bytes.TrimSpace(respBody)) == 0 {
-			log.Printf("empty_upstream_body method=%s path=%s upstream_status=%d content_type=%q x_request_id=%q cf_ray=%q server=%q via=%q",
+		if limitedFree && shouldRetryImageRequest(r) && resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices && !hasUsableImageResult(resp.StatusCode, resp.Header, respBody) {
+			log.Printf("invalid_upstream_image_result method=%s path=%s upstream_status=%d content_type=%q x_request_id=%q cf_ray=%q server=%q via=%q",
 				r.Method, sanitizePath(r.URL), resp.StatusCode, resp.Header.Get("Content-Type"),
 				resp.Header.Get("X-Request-Id"), resp.Header.Get("Cf-Ray"), resp.Header.Get("Server"), resp.Header.Get("Via"))
 			writeJSON(w, http.StatusBadGateway, map[string]any{
 				"error": map[string]any{
-					"message": fmt.Sprintf("上游这次返回了空结果，系统已自动间隔 %d 秒重试但仍失败。本次不扣免费次数，请稍后直接重试。（upstream_status=%d, content_type=%q）", imageRetryBackoffSeconds, resp.StatusCode, resp.Header.Get("Content-Type")),
+					"message": fmt.Sprintf("上游这次没有返回可用图片结果。本次不扣免费次数，请稍后直接重试。（upstream_status=%d, content_type=%q）", resp.StatusCode, resp.Header.Get("Content-Type")),
 					"type":    "upstream_error",
-					"code":    "empty_upstream_body",
+					"code":    "invalid_upstream_image_result",
 				},
 			})
 			return
@@ -440,6 +554,183 @@ func newProxyHandler(cfg config) http.Handler {
 			log.Printf("copy_response_error method=%s path=%s err=%v", r.Method, sanitizePath(r.URL), err)
 		}
 	})
+}
+
+func shouldUseGPTFallback(cfg config, limitedFree bool, imageLog imageRequestLog, r *http.Request, resp *http.Response, respBody []byte, upstreamErr error) bool {
+	if !limitedFree || cfg.GPTFallbackBase == nil || strings.TrimSpace(cfg.GPTFallbackKey) == "" {
+		return false
+	}
+	if !isGrokImageModel(imageLog.Model) || !isVerifiedGPTFallbackRequest(r, imageLog) {
+		return false
+	}
+	if upstreamErr != nil {
+		return !errors.Is(upstreamErr, context.Canceled)
+	}
+	if resp == nil {
+		return true
+	}
+	switch resp.StatusCode {
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	}
+	return resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices && !hasUsableImageResult(resp.StatusCode, resp.Header, respBody)
+}
+
+func isGrokImageModel(model string) bool {
+	switch strings.TrimSpace(strings.ToLower(model)) {
+	case "grok-image", "grok-image-edit":
+		return true
+	default:
+		return false
+	}
+}
+
+func isVerifiedGPTFallbackRequest(r *http.Request, imageLog imageRequestLog) bool {
+	if r == nil || r.URL == nil || r.Method != http.MethodPost || !strings.HasSuffix(r.URL.EscapedPath(), "/images/generations") {
+		return false
+	}
+	if !strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
+		return false
+	}
+	if imageLog.N != 1 {
+		return false
+	}
+	size := strings.TrimSpace(strings.ToLower(imageLog.Size))
+	return size == "" || size == "auto" || size == "1024x1024"
+}
+
+func buildGPTFallbackRequest(primary *http.Request, cfg config) (*http.Request, error) {
+	if primary == nil || cfg.GPTFallbackBase == nil {
+		return nil, fmt.Errorf("GPT fallback 未配置")
+	}
+	fallbackReq, err := cloneRequestForRetry(primary)
+	if err != nil {
+		return nil, err
+	}
+	fallbackReq.URL = buildUpstreamURL(cfg.GPTFallbackBase, primary.URL)
+	fallbackReq.Host = ""
+	fallbackReq.Header.Set("Authorization", "Bearer "+cfg.GPTFallbackKey)
+	fallbackReq.Header.Set("X-Imagination-Space-Fallback", "gpt")
+	fallbackReq.Header.Del(limitedFreeHeader)
+	fallbackReq.Header.Del(deviceHeader)
+	if err := replaceImageModel(fallbackReq, cfg.GPTFallbackModel); err != nil {
+		return nil, err
+	}
+	return fallbackReq, nil
+}
+
+func replaceImageModel(req *http.Request, model string) error {
+	if req == nil || req.Body == nil {
+		return fmt.Errorf("fallback 请求缺少 body")
+	}
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return fmt.Errorf("fallback model 为空")
+	}
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		return err
+	}
+	_ = req.Body.Close()
+	contentType := strings.ToLower(strings.TrimSpace(req.Header.Get("Content-Type")))
+	switch {
+	case strings.Contains(contentType, "json"):
+		var payload map[string]any
+		if err := json.Unmarshal(body, &payload); err != nil {
+			return fmt.Errorf("解析 JSON fallback 请求失败: %w", err)
+		}
+		payload["model"] = model
+		body, err = json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+	case strings.Contains(contentType, "multipart/form-data"):
+		body, contentType, err = rewriteMultipartModel(body, contentType, model)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", contentType)
+	default:
+		return fmt.Errorf("不支持的 fallback content-type: %q", contentType)
+	}
+	req.Body = io.NopCloser(bytes.NewReader(body))
+	req.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(body)), nil
+	}
+	req.ContentLength = int64(len(body))
+	return nil
+}
+
+func rewriteMultipartModel(body []byte, contentType string, model string) ([]byte, string, error) {
+	_, params, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return nil, "", err
+	}
+	boundary := strings.TrimSpace(params["boundary"])
+	if boundary == "" {
+		return nil, "", fmt.Errorf("multipart 缺少 boundary")
+	}
+	reader := multipart.NewReader(bytes.NewReader(body), boundary)
+	var output bytes.Buffer
+	writer := multipart.NewWriter(&output)
+	modelWritten := false
+	for {
+		part, err := reader.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		header := cloneMIMEHeader(part.Header)
+		target, err := writer.CreatePart(header)
+		if err != nil {
+			_ = part.Close()
+			return nil, "", err
+		}
+		if part.FormName() == "model" {
+			if _, err := io.WriteString(target, model); err != nil {
+				_ = part.Close()
+				return nil, "", err
+			}
+			modelWritten = true
+		} else if _, err := io.Copy(target, part); err != nil {
+			_ = part.Close()
+			return nil, "", err
+		}
+		_ = part.Close()
+	}
+	if !modelWritten {
+		if err := writer.WriteField("model", model); err != nil {
+			return nil, "", err
+		}
+	}
+	if err := writer.Close(); err != nil {
+		return nil, "", err
+	}
+	return output.Bytes(), writer.FormDataContentType(), nil
+}
+
+func cloneMIMEHeader(input textproto.MIMEHeader) textproto.MIMEHeader {
+	output := make(textproto.MIMEHeader, len(input))
+	for key, values := range input {
+		output[key] = append([]string(nil), values...)
+	}
+	return output
+}
+
+func responseStatusCode(resp *http.Response) int {
+	if resp == nil {
+		return 0
+	}
+	return resp.StatusCode
+}
+
+func errorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 func doUpstreamRequestWithRetry(client *http.Client, req *http.Request, limitedFreeAuthKeys []string) (*http.Response, []byte, error) {
@@ -626,15 +917,19 @@ type quotaReservation struct {
 
 func newFreeUsageLimiter(cfg config) *freeUsageLimiter {
 	limiter := &freeUsageLimiter{
-		records:    map[string]usageRecord{},
-		dailyMax:   cfg.LimitedFreeDailyMax,
-		daily4KMax: cfg.LimitedFreeDaily4KMax,
-		salt:       cfg.RateLimitSalt,
-		storePath:  cfg.RateLimitStorePath,
-		now:        time.Now,
+		records:      map[string]usageRecord{},
+		dailyMax:     cfg.LimitedFreeDailyMax,
+		grokDailyMax: cfg.LimitedFreeGrokDailyMax,
+		daily4KMax:   cfg.LimitedFreeDaily4KMax,
+		salt:         cfg.RateLimitSalt,
+		storePath:    cfg.RateLimitStorePath,
+		now:          time.Now,
 	}
 	if limiter.dailyMax < 1 {
 		limiter.dailyMax = defaultDailyLimit
+	}
+	if limiter.grokDailyMax < 1 {
+		limiter.grokDailyMax = defaultGrokDailyLimit
 	}
 	if limiter.daily4KMax < 1 {
 		limiter.daily4KMax = defaultDaily4KLimit
@@ -663,6 +958,7 @@ func (l *freeUsageLimiter) Reserve(r *http.Request, cost usageCost) allowResult 
 		cost.FourK = cost.Total
 	}
 	cost.Channel = normalizeImageQuotaChannel(cost.Channel)
+	dailyMax := l.dailyLimitForChannel(cost.Channel)
 	today := l.now().In(time.Local).Format("2006-01-02")
 	key := l.deviceKey(r, today, cost.Channel)
 
@@ -673,12 +969,12 @@ func (l *freeUsageLimiter) Reserve(r *http.Request, cost usageCost) allowResult 
 	if record.Day != today {
 		record = usageRecord{Day: today}
 	}
-	if record.Count+cost.Total > l.dailyMax || record.Count4K+cost.FourK > l.daily4KMax {
+	if record.Count+cost.Total > dailyMax || record.Count4K+cost.FourK > l.daily4KMax {
 		return allowResult{
 			Allowed:     false,
-			Limit:       l.dailyMax,
+			Limit:       dailyMax,
 			Used:        record.Count,
-			Remaining:   maxInt(0, l.dailyMax-record.Count),
+			Remaining:   maxInt(0, dailyMax-record.Count),
 			Limit4K:     l.daily4KMax,
 			Used4K:      record.Count4K,
 			Remaining4K: maxInt(0, l.daily4KMax-record.Count4K),
@@ -690,9 +986,9 @@ func (l *freeUsageLimiter) Reserve(r *http.Request, cost usageCost) allowResult 
 	l.saveLocked()
 	return allowResult{
 		Allowed:     true,
-		Limit:       l.dailyMax,
+		Limit:       dailyMax,
 		Used:        record.Count,
-		Remaining:   maxInt(0, l.dailyMax-record.Count),
+		Remaining:   maxInt(0, dailyMax-record.Count),
 		Limit4K:     l.daily4KMax,
 		Used4K:      record.Count4K,
 		Remaining4K: maxInt(0, l.daily4KMax-record.Count4K),
@@ -703,6 +999,7 @@ func (l *freeUsageLimiter) Reserve(r *http.Request, cost usageCost) allowResult 
 func (l *freeUsageLimiter) Snapshot(r *http.Request) usageSnapshot {
 	today := l.now().In(time.Local).Format("2006-01-02")
 	channel := quotaChannelFromRequest(r)
+	dailyMax := l.dailyLimitForChannel(channel)
 	key := l.deviceKey(r, today, channel)
 
 	l.mu.Lock()
@@ -715,13 +1012,20 @@ func (l *freeUsageLimiter) Snapshot(r *http.Request) usageSnapshot {
 	return usageSnapshot{
 		Day:         today,
 		Channel:     channel,
-		Limit:       l.dailyMax,
+		Limit:       dailyMax,
 		Used:        record.Count,
-		Remaining:   maxInt(0, l.dailyMax-record.Count),
+		Remaining:   maxInt(0, dailyMax-record.Count),
 		Limit4K:     l.daily4KMax,
 		Used4K:      record.Count4K,
 		Remaining4K: maxInt(0, l.daily4KMax-record.Count4K),
 	}
+}
+
+func (l *freeUsageLimiter) dailyLimitForChannel(channel string) int {
+	if normalizeImageQuotaChannel(channel) == "grok" {
+		return l.grokDailyMax
+	}
+	return l.dailyMax
 }
 
 func (r *quotaReservation) Rollback() {
@@ -848,7 +1152,7 @@ func readLimitedFreeRouteCost(r *http.Request) (usageCost, []byte, error) {
 	if is4KSize(payload.Size) {
 		fourK = total
 	}
-	return usageCost{Total: total, Output: total, FourK: fourK, Channel: imageQuotaChannelFromModel(payload.Model)}, body, nil
+	return usageCost{Total: total, Output: total, FourK: fourK, Channel: imageQuotaChannelFromModel(payload.Model), Model: payload.Model}, body, nil
 }
 
 func parseMultipartImageCost(body []byte, contentType string) usageCost {
@@ -876,7 +1180,7 @@ func parseMultipartImageCost(body []byte, contentType string) usageCost {
 			if is4KSize(size) {
 				fourK = total
 			}
-			return usageCost{Total: total, Output: output, FourK: fourK, Channel: imageQuotaChannelFromModel(model)}
+			return usageCost{Total: total, Output: output, FourK: fourK, Channel: imageQuotaChannelFromModel(model), Model: model}
 		}
 		if err != nil {
 			return usageCost{Total: 1, Output: 1, Channel: defaultImageQuotaChannel}
@@ -978,20 +1282,48 @@ func parseImageCount(value any) int {
 }
 
 func isChargeableLimitedFreeResponse(status int, headers http.Header, body []byte) bool {
+	return hasUsableImageResult(status, headers, body)
+}
+
+func hasUsableImageResult(status int, _ http.Header, body []byte) bool {
 	if status < http.StatusOK || status >= http.StatusMultipleChoices {
 		return false
 	}
-	contentType := strings.ToLower(headers.Get("Content-Type"))
-	if contentType != "" && !strings.Contains(contentType, "json") {
-		return len(body) > 0
-	}
 	var payload struct {
-		Data []json.RawMessage `json:"data"`
+		Data []struct {
+			B64JSON string `json:"b64_json"`
+			URL     string `json:"url"`
+		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return false
 	}
-	return len(payload.Data) > 0
+	for _, item := range payload.Data {
+		if hasUsableBase64Image(item.B64JSON) || hasUsableImageURL(item.URL) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasUsableBase64Image(value string) bool {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return false
+	}
+	if decoded, err := base64.StdEncoding.DecodeString(value); err == nil && len(decoded) > 0 {
+		return true
+	}
+	decoded, err := base64.RawStdEncoding.DecodeString(value)
+	return err == nil && len(decoded) > 0
+}
+
+func hasUsableImageURL(value string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(value))
+	if err != nil {
+		return false
+	}
+	return (parsed.Scheme == "https" || parsed.Scheme == "http") && parsed.Host != ""
 }
 
 func maxInt(a, b int) int {

@@ -22,7 +22,7 @@ import (
 
 const (
 	defaultBaseURL          = "https://space.tap365.org/api-proxy"
-	defaultModel            = "gpt-image-2"
+	defaultModel            = "grok-image"
 	defaultOutputDir        = "./output/space-cli"
 	limitedFreeSentinel     = "__IMAGINATION_SPACE_LIMITED_FREE_KEY__"
 	limitedFreeHeader       = "X-Imagination-Space-Key-Mode"
