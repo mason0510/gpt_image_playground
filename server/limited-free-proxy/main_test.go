@@ -819,12 +819,21 @@ func TestLimitedFreeMultipartEditCountsInputImagesAndOutputTogether(t *testing.T
 
 func TestLimitedFreeRoutesSelectedModelToIndependentKey(t *testing.T) {
 	var authHeaders []string
+	var requestHosts []string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		authHeaders = append(authHeaders, r.Header.Get("Authorization"))
+		requestHosts = append(requestHosts, r.Host)
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"b64_json": "ok"}}})
 	}))
 	defer upstream.Close()
 	upstreamURL, _ := url.Parse(upstream.URL)
+	gptUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authHeaders = append(authHeaders, r.Header.Get("Authorization"))
+		requestHosts = append(requestHosts, r.Host)
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"b64_json": "ok"}}})
+	}))
+	defer gptUpstream.Close()
+	gptUpstreamURL, _ := url.Parse(gptUpstream.URL)
 
 	handler := newProxyHandler(config{
 		UpstreamBase:            upstreamURL,
@@ -832,6 +841,7 @@ func TestLimitedFreeRoutesSelectedModelToIndependentKey(t *testing.T) {
 		LimitedFreeDailyMax:     2,
 		LimitedFreeGrokDailyMax: 10,
 		LimitedFreeDaily4KMax:   5,
+		GPTFallbackBase:         gptUpstreamURL,
 		GPTFallbackKey:          "gpt-free-key",
 		RateLimitSalt:           "test-salt",
 		RateLimitStorePath:      filepath.Join(t.TempDir(), "usage.json"),
@@ -850,6 +860,9 @@ func TestLimitedFreeRoutesSelectedModelToIndependentKey(t *testing.T) {
 	}
 	if len(authHeaders) != 2 || authHeaders[0] != "Bearer gpt-free-key" || authHeaders[1] != "Bearer test-free-key" {
 		t.Fatalf("authorization routing = %#v", authHeaders)
+	}
+	if len(requestHosts) != 2 || requestHosts[0] != gptUpstreamURL.Host || requestHosts[1] != upstreamURL.Host {
+		t.Fatalf("upstream routing = %#v", requestHosts)
 	}
 }
 

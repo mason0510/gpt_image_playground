@@ -470,6 +470,12 @@ func newProxyHandler(cfg config) http.Handler {
 		var limitedFreeAuthKeys []string
 		if limitedFree {
 			if limitedFreeDirectGPT {
+				if cfg.GPTFallbackBase == nil {
+					writeProxyError(w, http.StatusServiceUnavailable, "GPT 图片上游暂不可用，请选择 Grok 图片或稍后再试")
+					return
+				}
+				outReq.URL = buildUpstreamURL(cfg.GPTFallbackBase, r.URL)
+				outReq.Host = ""
 				limitedFreeAuthKeys = []string{cfg.GPTFallbackKey}
 			} else {
 				limitedFreeAuthKeys = keyRing.KeysForRequest()
