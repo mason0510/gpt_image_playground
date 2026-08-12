@@ -39,13 +39,13 @@ ssh -o BatchMode=yes -o ConnectTimeout=10 "$REMOTE" 'sudo -n true && systemctl i
 printf '[1/3] 构建\n'
 (cd server/limited-free-proxy && go vet ./...) | tee "$TASK/go-vet.log"
 npm run build | tee "$TASK/npm-build.log"
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o "$WORK/imagination-space-api-proxy" ./server/limited-free-proxy
+(cd server/limited-free-proxy && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o "$WORK/imagination-space-api-proxy" .)
 file "$WORK/imagination-space-api-proxy" | tee "$TASK/backend-file.log"
 test -f dist/index.html
 cp -a dist/. "$WORK/public/"
 cp public/sw.js "$WORK/public/sw.js"
 SW_CACHE="$(sed -n "s/.*'\(gpt-image-playground-v[^']*\)'.*/\1/p" public/sw.js | head -1)"
-test "$SW_CACHE" = 'gpt-image-playground-v0.1.53' || fail "Service Worker 版本不符"
+test "$SW_CACHE" = 'gpt-image-playground-v0.1.54' || fail "Service Worker 版本不符"
 ASSET="$(basename "$(find dist/assets -maxdepth 1 -name 'index-*.js' -type f | sort | tail -1)")"
 printf 'commit=%s\nsw_cache=%s\nasset=%s\n' "$(git rev-parse HEAD)" "$SW_CACHE" "$ASSET" > "$WORK/evidence/manifest.txt"
 (cd "$WORK" && tar -czf "$ARCHIVE" .)
