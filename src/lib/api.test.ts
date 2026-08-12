@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_PARAMS } from '../types'
 import { DEFAULT_SETTINGS, GROK_IMAGE_EDIT_MODEL, GROK_IMAGE_MODEL } from './apiProfiles'
+import { LIMITED_FREE_API_KEY_SENTINEL } from './apiKeyMode'
 import { callImageApi } from './api'
 
 describe('callImageApi', () => {
@@ -66,6 +67,48 @@ describe('callImageApi', () => {
 
     expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith('/images/generations'))).toBe(true)
     expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith('/images/edits'))).toBe(true)
+  })
+
+  it('forces Grok models for limited-free requests with persisted GPT model values', async () => {
+    const inputDataUrl = 'data:image/png;base64,aW1hZ2U='
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      if (url.startsWith('data:')) {
+        return new Response(new Blob(['image'], { type: 'image/png' }), {
+          status: 200,
+          headers: { 'Content-Type': 'image/png' },
+        })
+      }
+
+      if (url.endsWith('/images/generations')) {
+        const body = JSON.parse(String((init as RequestInit).body))
+        expect(body.model).toBe(GROK_IMAGE_MODEL)
+      }
+      if (url.endsWith('/images/edits')) {
+        const form = (init as RequestInit).body as FormData
+        expect(form.get('model')).toBe(GROK_IMAGE_EDIT_MODEL)
+      }
+
+      return new Response(JSON.stringify({ data: [{ b64_json: 'aW1hZ2U=' }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    })
+    const profile = {
+      ...DEFAULT_SETTINGS.profiles[0],
+      apiKey: LIMITED_FREE_API_KEY_SENTINEL,
+      model: 'gpt-image-2',
+      editModel: 'gpt-image-2',
+    }
+    const settings = {
+      ...DEFAULT_SETTINGS,
+      profiles: [profile],
+      activeProfileId: profile.id,
+    }
+
+    await callImageApi({ settings, prompt: 'prompt', params: { ...DEFAULT_PARAMS }, inputImageDataUrls: [] })
+    await callImageApi({ settings, prompt: 'prompt', params: { ...DEFAULT_PARAMS }, inputImageDataUrls: [inputDataUrl] })
+    expect(fetchMock.mock.calls.filter(([input]) => String(input).startsWith('/api-proxy/'))).toHaveLength(2)
   })
 
   it.each([false, true])(

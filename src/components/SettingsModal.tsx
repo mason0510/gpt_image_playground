@@ -678,6 +678,8 @@ export default function SettingsModal() {
     if (value === 'limited-free') {
       updateActiveProfile({
         apiKey: LIMITED_FREE_API_KEY_SENTINEL,
+        model: DEFAULT_IMAGES_MODEL,
+        editModel: GROK_IMAGE_EDIT_MODEL,
         apiProxy: activeProfileApiProxyEligible && apiProxyAvailable ? true : activeProfile.apiProxy,
       }, true)
       return
