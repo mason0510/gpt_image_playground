@@ -40,6 +40,16 @@
                 "key": "Authorization",
                 "value": "Bearer {{api_key}}",
                 "type": "text"
+              },
+              {
+                "key": "X-Imagination-Space-Key-Mode",
+                "value": "{{key_mode}}",
+                "type": "text"
+              },
+              {
+                "key": "X-Imagination-Space-Device-Fingerprint",
+                "value": "{{device_fingerprint}}",
+                "type": "text"
               }
             ],
             "url": {
@@ -54,6 +64,18 @@
             },
             "description": "获取模型列表。"
           },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('models 状态为 200', () => pm.response.to.have.status(200));",
+                  "pm.test('models 含当前模型', () => { const data = pm.response.json().data || []; pm.expect(data.some((item) => item.id === pm.environment.get('model'))).to.eql(true); });"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
           "response": []
         }
       ]
@@ -76,13 +98,23 @@
                 "type": "text"
               },
               {
+                "key": "X-Imagination-Space-Key-Mode",
+                "value": "{{key_mode}}",
+                "type": "text"
+              },
+              {
+                "key": "X-Imagination-Space-Device-Fingerprint",
+                "value": "{{device_fingerprint}}",
+                "type": "text"
+              },
+              {
                 "key": "Content-Type",
                 "value": "application/json"
               }
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"model\": \"gpt-image-2\",\n  \"prompt\": \"一只可爱的猫咪坐在窗边\",\n  \"size\": \"1024x1024\",\n  \"quality\": \"standard\",\n  \"output_format\": \"png\",\n  \"n\": 1\n}",
+              "raw": "{\n  \"model\": \"{{model}}\",\n  \"prompt\": \"{{prompt}}\",\n  \"size\": \"1024x1024\",\n  \"quality\": \"standard\",\n  \"output_format\": \"png\",\n  \"n\": 1\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -102,6 +134,18 @@
             },
             "description": "文本生图。"
           },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('生成状态为 200', () => pm.response.to.have.status(200));",
+                  "pm.test('生成返回有效图片', () => { const data = pm.response.json().data || []; pm.expect(data.length).to.be.above(0); pm.expect(Boolean(data[0].b64_json || data[0].url)).to.eql(true); });"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
           "response": []
         },
         {
