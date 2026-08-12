@@ -578,7 +578,7 @@ func shouldUseGPTFallback(cfg config, limitedFree bool, imageLog imageRequestLog
 
 func isGrokImageModel(model string) bool {
 	switch strings.TrimSpace(strings.ToLower(model)) {
-	case "grok-image", "grok-image-edit":
+	case "grok-image", "grok-image-edit", "grok-imagine-1.0":
 		return true
 	default:
 		return false

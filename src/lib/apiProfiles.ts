@@ -27,12 +27,12 @@ const DOCKER_DEPLOYMENT = readRuntimeEnv(import.meta.env.VITE_DOCKER_DEPLOYMENT)
 const DEFAULT_BASE_URL = isImportableConfigUrl(RAW_DEFAULT_API_URL)
   ? ''
   : RAW_DEFAULT_API_URL || ((DEFAULT_OPENAI_API_PROXY_LOCKED || DOCKER_DEPLOYMENT) && DEFAULT_OPENAI_API_PROXY ? '' : OPENAI_DEFAULT_BASE_URL)
-export const DEFAULT_IMAGES_MODEL = 'grok-image'
+export const DEFAULT_IMAGES_MODEL = 'grok-imagine-1.0'
 export const DEFAULT_RESPONSES_MODEL = 'gpt-5.4'
 export const DEFAULT_FAL_BASE_URL = ''
 export const DEFAULT_FAL_MODEL = 'openai/gpt-image-2'
-export const GROK_IMAGE_MODEL = 'grok-image'
-export const GROK_IMAGE_EDIT_MODEL = 'grok-image-edit'
+export const GROK_IMAGE_MODEL = 'grok-imagine-1.0'
+export const GROK_IMAGE_EDIT_MODEL = 'grok-imagine-1.0'
 export const GROK_IMAGE_SIZES = ['1024x1024', '1024x1792', '1280x720', '1792x1024', '720x1280'] as const
 export const DEFAULT_OPENAI_PROFILE_ID = 'default-openai'
 export const DEFAULT_API_TIMEOUT = 600
