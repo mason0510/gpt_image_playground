@@ -1963,7 +1963,7 @@ export default function InputBar() {
   const renderParams = (cols: string) => (
     <div className={`grid ${isLimitedFreeMode ? (cols === 'grid-cols-6' ? 'grid-cols-7' : 'grid-cols-2') : cols} gap-2 text-xs flex-1`}>
       {isLimitedFreeMode && (
-        <label className="flex flex-col gap-0.5">
+        <label className="flex flex-col gap-0.5 sm:min-w-[17rem]">
           <span className="text-gray-400 dark:text-gray-500 ml-1">模型</span>
           <Select
             value={activeProfile.model === GPT_IMAGE_MODEL ? GPT_IMAGE_MODEL : GROK_IMAGE_MODEL}
