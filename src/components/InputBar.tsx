@@ -2,7 +2,7 @@ import { useRef, useEffect, useCallback, useState, useMemo, useLayoutEffect, typ
 import { createPortal } from 'react-dom'
 import { ALL_FAVORITES_COLLECTION_ID, deleteFavoriteCollection, getTaskFavoriteCollectionIds, useStore, submitTask, submitAgentMessage, stopAgentResponse, addImageFromFile, createInputImageFromFile, deleteImageIfUnreferenced, removeMultipleTasks, getCachedImage, ensureImageCached, getActiveAgentRounds } from '../store'
 import { DEFAULT_PARAMS, type TaskRecord } from '../types'
-import { getActiveApiProfile, isBuiltInOpenAICompatibleProvider, normalizeSettings } from '../lib/apiProfiles'
+import { getActiveApiProfile, GROK_IMAGE_MODEL, GPT_IMAGE_MODEL, isBuiltInOpenAICompatibleProvider, normalizeSettings } from '../lib/apiProfiles'
 import { DEFAULT_FAL_IMAGE_SIZE, getChangedParams, getOutputImageLimitForSettings, normalizeParamsForSettings } from '../lib/paramCompatibility'
 import { applySizeSelectionByApiKey } from '../lib/apiKeyMode'
 import { formatPromptForImageGeneration } from '../lib/promptFormatter'
@@ -802,6 +802,14 @@ export default function InputBar() {
   const limitedFreeDailyImageUnits = activeProfile.model.toLowerCase().includes('grok')
     ? LIMITED_FREE_GROK_DAILY_IMAGE_UNITS
     : LIMITED_FREE_GPT_DAILY_IMAGE_UNITS
+  const isLimitedFreeMode = isLimitedFreeApiKey(activeProfile.apiKey)
+  const selectLimitedFreeModel = useCallback((model: string) => {
+    setSettings({
+      profiles: settings.profiles.map((profile) => profile.id === activeProfile.id
+        ? { ...profile, model, editModel: model }
+        : profile),
+    })
+  }, [activeProfile.id, setSettings, settings.profiles])
   const maxReferenceImages = isLimitedFreeApiKey(activeProfile.apiKey)
     ? Math.max(0, limitedFreeDailyImageUnits - Math.max(1, effectiveNValue || DEFAULT_PARAMS.n))
     : API_DEFAULT_MAX_IMAGES
@@ -1953,7 +1961,21 @@ export default function InputBar() {
   }
 
   const renderParams = (cols: string) => (
-    <div className={`grid ${cols} gap-2 text-xs flex-1`}>
+    <div className={`grid ${isLimitedFreeMode ? (cols === 'grid-cols-6' ? 'grid-cols-7' : 'grid-cols-2') : cols} gap-2 text-xs flex-1`}>
+      {isLimitedFreeMode && (
+        <label className="flex flex-col gap-0.5">
+          <span className="text-gray-400 dark:text-gray-500 ml-1">模型</span>
+          <Select
+            value={activeProfile.model === GPT_IMAGE_MODEL ? GPT_IMAGE_MODEL : GROK_IMAGE_MODEL}
+            onChange={selectLimitedFreeModel}
+            options={[
+              { label: 'Grok（每日 10 张）', value: GROK_IMAGE_MODEL },
+              { label: 'GPT（每日 5 张）', value: GPT_IMAGE_MODEL },
+            ]}
+            className={selectClass}
+          />
+        </label>
+      )}
       <label
         className="relative flex flex-col gap-0.5"
         onMouseEnter={sizeHint.show}

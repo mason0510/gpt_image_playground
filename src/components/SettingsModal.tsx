@@ -1810,14 +1810,9 @@ export default function SettingsModal() {
                   模型 ID
                 </span>
                 {apiKeySource === 'limited-free' ? (
-                  <Select
-                    value={activeProfile.model === GPT_IMAGE_MODEL ? GPT_IMAGE_MODEL : GROK_IMAGE_MODEL}
-                    onChange={(model) => updateActiveProfile({ model, editModel: model }, true)}
-                    options={[
-                      { label: `Grok 图片（${GROK_IMAGE_MODEL}，每日 10 张）`, value: GROK_IMAGE_MODEL },
-                      { label: `GPT 图片（${GPT_IMAGE_MODEL}，每日 5 张）`, value: GPT_IMAGE_MODEL },
-                    ]}
-                  />
+                  <div className="rounded-xl border border-gray-200/70 bg-gray-50/70 px-3 py-2.5 text-sm text-gray-600 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-gray-400">
+                    请在主页输入框下方选择 Grok（每日 10 张）或 GPT（每日 5 张）。
+                  </div>
                 ) : (
                   <input
                     value={activeProfile.model}
@@ -1830,7 +1825,7 @@ export default function SettingsModal() {
                 )}
                 <div data-selectable-text className="mt-1.5 text-xs text-gray-500 dark:text-gray-500">
                   {apiKeySource === 'limited-free' ? (
-                    <>限时免费模式可选择 Grok（每日 10 张）或 GPT（每日 5 张），两套额度和服务端 Key 独立。</>
+                    <>限时免费模式的模型选择已移至主页生成区，两套额度和服务端 Key 独立。</>
                   ) : activeProfile.provider === 'fal' ? (
                     <>当前适配 <code className="rounded bg-gray-100 px-1 py-0.5 dark:bg-white/[0.06]">{DEFAULT_FAL_MODEL}</code>。</>
                   ) : activeCustomProvider ? (
