@@ -3,7 +3,7 @@ import { tracedFetch } from './apiDebugTrace'
 import { dataUrlToBlob, imageDataUrlToPngBlob, maskDataUrlToPngBlob } from './canvasImage'
 import { buildApiUrl, normalizeBaseUrl, readClientDevProxyConfig, shouldUseApiProxy } from './devProxy'
 import { createApiAuthorizationHeaders, isLimitedFreeApiKey } from './apiKeyMode'
-import { DEFAULT_IMAGES_MODEL, GROK_IMAGE_EDIT_MODEL } from './apiProfiles'
+import { DEFAULT_IMAGES_MODEL, GPT_IMAGE_MODEL, GROK_IMAGE_EDIT_MODEL } from './apiProfiles'
 import {
   assertImageInputPayloadSize,
   assertMaskEditFileSize,
@@ -908,6 +908,7 @@ function resolveTemplateValue(value: unknown, context: Record<string, unknown>):
 
 function getImageRequestModel(profile: ApiProfile, isEdit: boolean): string {
   if (isLimitedFreeApiKey(profile.apiKey)) {
+    if (profile.model === GPT_IMAGE_MODEL) return GPT_IMAGE_MODEL
     return isEdit ? GROK_IMAGE_EDIT_MODEL : DEFAULT_IMAGES_MODEL
   }
   return isEdit && profile.editModel?.trim() ? profile.editModel.trim() : profile.model

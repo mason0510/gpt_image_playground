@@ -30,6 +30,7 @@ import {
   normalizeStreamPartialImages,
   GROK_IMAGE_EDIT_MODEL,
   GROK_IMAGE_MODEL,
+  GPT_IMAGE_MODEL,
   switchApiProfileProvider,
 } from '../lib/apiProfiles'
 import { copyTextToClipboard, getClipboardFailureMessage } from '../lib/clipboard'
@@ -1808,18 +1809,28 @@ export default function SettingsModal() {
                 <span className="mb-1.5 block text-sm text-gray-600 dark:text-gray-300">
                   模型 ID
                 </span>
-                <input
-                  value={activeProfile.model}
-                  onChange={(e) => updateActiveProfile({ model: e.target.value })}
-                  onBlur={(e) => commitActiveProfilePatch({ model: e.target.value })}
-                  type="text"
-                  disabled={apiKeySource === 'limited-free'}
-                  placeholder={activeProfile.provider === 'fal' ? DEFAULT_FAL_MODEL : getDefaultModelForMode(activeProfile.apiMode ?? DEFAULT_SETTINGS.apiMode)}
-                  className="w-full rounded-xl border border-gray-200/70 bg-white/60 px-3 py-2.5 text-sm text-gray-700 outline-none transition focus:border-blue-300 disabled:cursor-not-allowed disabled:opacity-60 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-gray-200 dark:focus:border-blue-500/50"
-                />
+                {apiKeySource === 'limited-free' ? (
+                  <Select
+                    value={activeProfile.model === GPT_IMAGE_MODEL ? GPT_IMAGE_MODEL : GROK_IMAGE_MODEL}
+                    onChange={(model) => updateActiveProfile({ model, editModel: model }, true)}
+                    options={[
+                      { label: `Grok 图片（${GROK_IMAGE_MODEL}，每日 10 张）`, value: GROK_IMAGE_MODEL },
+                      { label: `GPT 图片（${GPT_IMAGE_MODEL}，每日 5 张）`, value: GPT_IMAGE_MODEL },
+                    ]}
+                  />
+                ) : (
+                  <input
+                    value={activeProfile.model}
+                    onChange={(e) => updateActiveProfile({ model: e.target.value })}
+                    onBlur={(e) => commitActiveProfilePatch({ model: e.target.value })}
+                    type="text"
+                    placeholder={activeProfile.provider === 'fal' ? DEFAULT_FAL_MODEL : getDefaultModelForMode(activeProfile.apiMode ?? DEFAULT_SETTINGS.apiMode)}
+                    className="w-full rounded-xl border border-gray-200/70 bg-white/60 px-3 py-2.5 text-sm text-gray-700 outline-none transition focus:border-blue-300 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-gray-200 dark:focus:border-blue-500/50"
+                  />
+                )}
                 <div data-selectable-text className="mt-1.5 text-xs text-gray-500 dark:text-gray-500">
                   {apiKeySource === 'limited-free' ? (
-                    <>限时免费模式固定使用 <code className="rounded bg-gray-100 px-1 py-0.5 dark:bg-white/[0.06]">{DEFAULT_IMAGES_MODEL}</code>；仅当 Grok 临时故障且请求参数已验证时，系统才会自动回退 GPT。</>
+                    <>限时免费模式可选择 Grok（每日 10 张）或 GPT（每日 5 张），两套额度和服务端 Key 独立。</>
                   ) : activeProfile.provider === 'fal' ? (
                     <>当前适配 <code className="rounded bg-gray-100 px-1 py-0.5 dark:bg-white/[0.06]">{DEFAULT_FAL_MODEL}</code>。</>
                   ) : activeCustomProvider ? (
@@ -1833,7 +1844,7 @@ export default function SettingsModal() {
                 </div>
               </label>
 
-              {isBuiltInOpenAICompatibleProvider(activeProfile.provider) && (
+              {isBuiltInOpenAICompatibleProvider(activeProfile.provider) && apiKeySource !== 'limited-free' && (
                 <label className="block">
                   <span className="mb-1.5 block text-sm text-gray-600 dark:text-gray-300">
                     编辑模型 ID（可选）

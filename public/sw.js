@@ -1,4 +1,4 @@
-const CACHE_NAME = 'gpt-image-playground-v0.1.52'
+const CACHE_NAME = 'gpt-image-playground-v0.1.53'
 const APP_SHELL = ['./', './index.html', './manifest.webmanifest', './pwa-icon.svg']
 
 self.addEventListener('install', (event) => {

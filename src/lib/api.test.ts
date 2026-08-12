@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_PARAMS } from '../types'
-import { DEFAULT_SETTINGS, GROK_IMAGE_EDIT_MODEL, GROK_IMAGE_MODEL } from './apiProfiles'
+import { DEFAULT_SETTINGS, GPT_IMAGE_MODEL, GROK_IMAGE_EDIT_MODEL, GROK_IMAGE_MODEL } from './apiProfiles'
 import { LIMITED_FREE_API_KEY_SENTINEL } from './apiKeyMode'
 import { callImageApi } from './api'
 
@@ -69,7 +69,7 @@ describe('callImageApi', () => {
     expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith('/images/edits'))).toBe(true)
   })
 
-  it('forces Grok models for limited-free requests with persisted GPT model values', async () => {
+  it('keeps the selected GPT model for limited-free requests', async () => {
     const inputDataUrl = 'data:image/png;base64,aW1hZ2U='
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input)
@@ -82,11 +82,11 @@ describe('callImageApi', () => {
 
       if (url.endsWith('/images/generations')) {
         const body = JSON.parse(String((init as RequestInit).body))
-        expect(body.model).toBe(GROK_IMAGE_MODEL)
+        expect(body.model).toBe(GPT_IMAGE_MODEL)
       }
       if (url.endsWith('/images/edits')) {
         const form = (init as RequestInit).body as FormData
-        expect(form.get('model')).toBe(GROK_IMAGE_EDIT_MODEL)
+        expect(form.get('model')).toBe(GPT_IMAGE_MODEL)
       }
 
       return new Response(JSON.stringify({ data: [{ b64_json: 'aW1hZ2U=' }] }), {
@@ -97,11 +97,13 @@ describe('callImageApi', () => {
     const profile = {
       ...DEFAULT_SETTINGS.profiles[0],
       apiKey: LIMITED_FREE_API_KEY_SENTINEL,
-      model: 'gpt-image-2',
-      editModel: 'gpt-image-2',
+      model: GPT_IMAGE_MODEL,
+      editModel: GPT_IMAGE_MODEL,
     }
     const settings = {
       ...DEFAULT_SETTINGS,
+      model: GPT_IMAGE_MODEL,
+      editModel: GPT_IMAGE_MODEL,
       profiles: [profile],
       activeProfileId: profile.id,
     }

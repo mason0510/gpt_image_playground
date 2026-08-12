@@ -817,10 +817,10 @@ func TestLimitedFreeMultipartEditCountsInputImagesAndOutputTogether(t *testing.T
 	}
 }
 
-func TestLimitedFreeRejectsManualGPTModelSelection(t *testing.T) {
-	upstreamHits := 0
+func TestLimitedFreeRoutesSelectedModelToIndependentKey(t *testing.T) {
+	var authHeaders []string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upstreamHits++
+		authHeaders = append(authHeaders, r.Header.Get("Authorization"))
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"b64_json": "ok"}}})
 	}))
 	defer upstream.Close()
@@ -832,23 +832,24 @@ func TestLimitedFreeRejectsManualGPTModelSelection(t *testing.T) {
 		LimitedFreeDailyMax:     2,
 		LimitedFreeGrokDailyMax: 10,
 		LimitedFreeDaily4KMax:   5,
+		GPTFallbackKey:          "gpt-free-key",
 		RateLimitSalt:           "test-salt",
 		RateLimitStorePath:      filepath.Join(t.TempDir(), "usage.json"),
 	})
 
 	gptResp := httptest.NewRecorder()
 	handler.ServeHTTP(gptResp, limitedFreeJSONRequest(t, `{"model":"gpt-image-2","n":1}`))
-	if gptResp.Code != http.StatusForbidden {
-		t.Fatalf("manual GPT selection status=%d body=%s", gptResp.Code, gptResp.Body.String())
+	if gptResp.Code != http.StatusOK {
+		t.Fatalf("GPT selection status=%d body=%s", gptResp.Code, gptResp.Body.String())
 	}
 
 	grokResp := httptest.NewRecorder()
-	handler.ServeHTTP(grokResp, limitedFreeJSONRequest(t, `{"model":"grok-image","n":1}`))
+	handler.ServeHTTP(grokResp, limitedFreeJSONRequest(t, `{"model":"grok-imagine-1.0","n":1}`))
 	if grokResp.Code != http.StatusOK {
 		t.Fatalf("Grok selection should remain available, status=%d body=%s", grokResp.Code, grokResp.Body.String())
 	}
-	if upstreamHits != 1 {
-		t.Fatalf("manual GPT must not reach upstream, upstreamHits=%d", upstreamHits)
+	if len(authHeaders) != 2 || authHeaders[0] != "Bearer gpt-free-key" || authHeaders[1] != "Bearer test-free-key" {
+		t.Fatalf("authorization routing = %#v", authHeaders)
 	}
 }
 

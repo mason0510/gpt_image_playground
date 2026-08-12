@@ -343,6 +343,7 @@ func newProxyHandler(cfg config) http.Handler {
 		}
 		var limitedFreeReservation *quotaReservation
 		var limitedFreeCost usageCost
+		limitedFreeDirectGPT := false
 		limitedFreeChargeable := false
 		defer func() {
 			if limitedFreeReservation != nil && !limitedFreeChargeable {
@@ -375,14 +376,19 @@ func newProxyHandler(cfg config) http.Handler {
 			}
 			if cost.Total > 0 {
 				limitedFreeCost = cost
-				if strings.TrimSpace(cost.Model) != "" && !isGrokImageModel(cost.Model) {
+				limitedFreeDirectGPT = isGPTImageModel(cost.Model)
+				if strings.TrimSpace(cost.Model) != "" && !isGrokImageModel(cost.Model) && !limitedFreeDirectGPT {
 					writeJSON(w, http.StatusForbidden, map[string]any{
 						"error": map[string]any{
-							"message": "限时免费模式固定使用 Grok 图片模型；GPT 仅会在 Grok 临时故障且请求参数已验证时自动回退，不能手动选择。",
+							"message": "限时免费模式只支持 grok-imagine-1.0 或 gpt-image-2。",
 							"type":    "invalid_request_error",
-							"code":    "limited_free_direct_gpt_not_allowed",
+							"code":    "limited_free_model_not_allowed",
 						},
 					})
+					return
+				}
+				if limitedFreeDirectGPT && strings.TrimSpace(cfg.GPTFallbackKey) == "" {
+					writeProxyError(w, http.StatusServiceUnavailable, "GPT 图片体验 key 暂不可用，请选择 Grok 图片或稍后再试")
 					return
 				}
 				if cost.FourK > 0 {
@@ -463,7 +469,11 @@ func newProxyHandler(cfg config) http.Handler {
 
 		var limitedFreeAuthKeys []string
 		if limitedFree {
-			limitedFreeAuthKeys = keyRing.KeysForRequest()
+			if limitedFreeDirectGPT {
+				limitedFreeAuthKeys = []string{cfg.GPTFallbackKey}
+			} else {
+				limitedFreeAuthKeys = keyRing.KeysForRequest()
+			}
 			if len(limitedFreeAuthKeys) > 0 {
 				outReq.Header.Set("Authorization", "Bearer "+limitedFreeAuthKeys[0])
 			}
@@ -583,6 +593,10 @@ func isGrokImageModel(model string) bool {
 	default:
 		return false
 	}
+}
+
+func isGPTImageModel(model string) bool {
+	return strings.EqualFold(strings.TrimSpace(model), "gpt-image-2")
 }
 
 func isVerifiedGPTFallbackRequest(r *http.Request, imageLog imageRequestLog) bool {
